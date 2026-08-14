@@ -32,8 +32,11 @@ class FakeApi implements DingTalkApiPort {
   async sendFile(_webhook: string, data: Uint8Array, name: string): Promise<void> { this.files.push({ data, name }) }
 }
 
-function commandContext(secret: string | null = 'managed-secret'): never {
-  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
+function testLogger() {
+  return { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
+}
+
+function commandContext(secret: string | null = 'managed-secret', logger = testLogger()): never {
   return {
     logger: vi.fn(() => logger),
     credentials: { resolve: vi.fn(async () => secret === null ? undefined : { value: secret, source: 'test' }) },
@@ -82,11 +85,63 @@ describe('DingTalkHarnessBridge', () => {
     expect(stream.disconnect).toHaveBeenCalledOnce()
   })
 
-  it('fails before Stream construction when the credential is absent', async () => {
+  it('stays inactive when the Client ID is absent', async () => {
+    const logger = testLogger()
+    const ctx = commandContext('managed-secret', logger) as unknown as {
+      credentials: { resolve: ReturnType<typeof vi.fn> }
+    }
     const streamFactory = vi.fn()
-    const bridge = new DingTalkHarnessBridge(commandContext(null), testConfig(), streamFactory as never)
-    await expect(bridge.start()).rejects.toThrow('not configured')
+    const apiFactory = vi.fn()
+    const bridge = new DingTalkHarnessBridge(
+      ctx as never,
+      testConfig({ clientId: '' }),
+      streamFactory as never,
+      apiFactory as never,
+    )
+    await expect(bridge.start()).resolves.toBeUndefined()
+    expect(ctx.credentials.resolve).not.toHaveBeenCalled()
     expect(streamFactory).not.toHaveBeenCalled()
+    expect(apiFactory).not.toHaveBeenCalled()
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('inactive'))
+  })
+
+  it('stays inactive when the Client Secret reference is empty', async () => {
+    const logger = testLogger()
+    const ctx = commandContext('managed-secret', logger) as unknown as {
+      credentials: { resolve: ReturnType<typeof vi.fn> }
+    }
+    const streamFactory = vi.fn()
+    const apiFactory = vi.fn()
+    const bridge = new DingTalkHarnessBridge(
+      ctx as never,
+      testConfig({ clientSecretRef: '' }),
+      streamFactory as never,
+      apiFactory as never,
+    )
+    await expect(bridge.start()).resolves.toBeUndefined()
+    expect(ctx.credentials.resolve).not.toHaveBeenCalled()
+    expect(streamFactory).not.toHaveBeenCalled()
+    expect(apiFactory).not.toHaveBeenCalled()
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('inactive'))
+  })
+
+  it('stays inactive before Stream construction when the credential is absent', async () => {
+    const logger = testLogger()
+    const streamFactory = vi.fn()
+    const apiFactory = vi.fn()
+    const bridge = new DingTalkHarnessBridge(
+      commandContext(null, logger),
+      testConfig(),
+      streamFactory as never,
+      apiFactory as never,
+    )
+    await expect(bridge.start()).resolves.toBeUndefined()
+    expect(streamFactory).not.toHaveBeenCalled()
+    expect(apiFactory).not.toHaveBeenCalled()
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('inactive'),
+      JSON.stringify('DINGTALK_CLIENT_SECRET'),
+    )
   })
 
   it('sends the built-in image diagnostic', async () => {

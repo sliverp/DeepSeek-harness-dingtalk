@@ -976,7 +976,23 @@ var DingTalkHarnessBridge = class {
   stopping = false;
   /** Resolve the managed secret, authenticate, and open DingTalk Stream. */
   async start() {
-    const secret = await this.resolveSecret();
+    if (!this.config.clientId.trim()) {
+      this.log.info("DingTalk channel is inactive: configure clientId or DINGTALK_CLIENT_ID to enable it");
+      return;
+    }
+    if (!this.config.clientSecretRef.trim()) {
+      this.log.warn("DingTalk channel is inactive: clientSecretRef is empty");
+      return;
+    }
+    const resolved = await this.ctx.credentials.resolve(credentialRef(this.config.clientSecretRef));
+    const secret = resolved?.value.trim();
+    if (!secret) {
+      this.log.warn(
+        "DingTalk channel is inactive: credential %s is not configured",
+        JSON.stringify(this.config.clientSecretRef)
+      );
+      return;
+    }
     const api = this.apiFactory(this.config.clientId, secret, this.config);
     const stream = this.streamFactory(this.config.clientId, secret, this.config);
     const conversations = new ConversationManager(this.ctx, this.config);
@@ -1101,12 +1117,6 @@ var DingTalkHarnessBridge = class {
       await api.sendFile(message.sessionWebhook, file.data, file.name);
     }
   }
-  async resolveSecret() {
-    const resolved = await this.ctx.credentials.resolve(credentialRef(this.config.clientSecretRef));
-    const secret = resolved?.value.trim();
-    if (!secret) throw new Error(`dingtalk-channel: credential ${JSON.stringify(this.config.clientSecretRef)} is not configured`);
-    return secret;
-  }
   requireApi() {
     if (this.api === void 0) throw new Error("DingTalk API has not started");
     return this.api;
@@ -1123,7 +1133,7 @@ function shortId2(value) {
 // src/config.ts
 import z from "@deepseek-ai/schemastery";
 var Config = z.object({
-  clientId: z.string().required(),
+  clientId: z.string().default(""),
   clientSecretRef: z.string().default("DINGTALK_CLIENT_SECRET"),
   accountId: z.string().default(""),
   cwd: z.string().required(),

@@ -141,7 +141,6 @@ declare class DingTalkHarnessBridge {
     private handleMessage;
     private allowed;
     private sendReply;
-    private resolveSecret;
     private requireApi;
     private requireConversations;
 }

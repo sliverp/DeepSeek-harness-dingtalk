@@ -14,6 +14,7 @@ A DeepSeek Harness channel powered by the official `dingtalk-stream` SDK. It use
 - Persistent, isolated sessions that restore their Agent preset and borrow an existing live Agent writer
 - `/new`, registered Harness slash commands, `/bot-ping`, `/bot-help`, `/bot-image-test`, `/bot-file-test`, `/bot-status`, `/bot-cancel`
 - Client Secret resolution through the Harness credential service
+- Dormant startup when Client ID or Client Secret is not configured, so installation alone never blocks Harness Web
 
 ## Install
 

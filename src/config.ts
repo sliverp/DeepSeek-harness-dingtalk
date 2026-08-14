@@ -40,7 +40,7 @@ export interface Config {
 
 /** Runtime-validated plugin configuration. */
 export const Config: z<Config> = z.object({
-  clientId: z.string().required(),
+  clientId: z.string().default(''),
   clientSecretRef: z.string().default('DINGTALK_CLIENT_SECRET'),
   accountId: z.string().default(''),
   cwd: z.string().required(),

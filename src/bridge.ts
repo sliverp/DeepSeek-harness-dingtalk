@@ -38,7 +38,23 @@ export class DingTalkHarnessBridge {
 
   /** Resolve the managed secret, authenticate, and open DingTalk Stream. */
   async start(): Promise<void> {
-    const secret = await this.resolveSecret()
+    if (!this.config.clientId.trim()) {
+      this.log.info('DingTalk channel is inactive: configure clientId or DINGTALK_CLIENT_ID to enable it')
+      return
+    }
+    if (!this.config.clientSecretRef.trim()) {
+      this.log.warn('DingTalk channel is inactive: clientSecretRef is empty')
+      return
+    }
+    const resolved = await this.ctx.credentials.resolve(credentialRef(this.config.clientSecretRef))
+    const secret = resolved?.value.trim()
+    if (!secret) {
+      this.log.warn(
+        'DingTalk channel is inactive: credential %s is not configured',
+        JSON.stringify(this.config.clientSecretRef),
+      )
+      return
+    }
     const api = this.apiFactory(this.config.clientId, secret, this.config)
     const stream = this.streamFactory(this.config.clientId, secret, this.config)
     const conversations = new ConversationManager(this.ctx, this.config)
@@ -170,13 +186,6 @@ export class DingTalkHarnessBridge {
       }
       await api.sendFile(message.sessionWebhook, file.data, file.name)
     }
-  }
-
-  private async resolveSecret(): Promise<string> {
-    const resolved = await this.ctx.credentials.resolve(credentialRef(this.config.clientSecretRef))
-    const secret = resolved?.value.trim()
-    if (!secret) throw new Error(`dingtalk-channel: credential ${JSON.stringify(this.config.clientSecretRef)} is not configured`)
-    return secret
   }
 
   private requireApi(): DingTalkApiPort {
