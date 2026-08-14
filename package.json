@@ -1,6 +1,6 @@
 {
   "name": "deepseek-harness-dingtalk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "DingTalk Stream text, image, and file channel bridge for DeepSeek Harness",
   "type": "module",
   "main": "dist/index.js",
@@ -84,5 +84,5 @@
   "engines": {
     "node": ">=22.19"
   },
-  "packageManager": "pnpm@11.7.0"
+  "packageManager": "pnpm@10.33.4"
 }

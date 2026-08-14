@@ -93,4 +93,6 @@ pnpm run check
 pnpm pack
 ```
 
+The repository uses PNPM `10.33.4`. Plugin runtime requires Node.js `>=22.19` and does not require PNPM 11.
+
 Protocol, message, and media behavior were cross-checked against DingTalk's official [DingTalk-Real-AI/dingtalk-openclaw-connector](https://github.com/DingTalk-Real-AI/dingtalk-openclaw-connector) `v0.8.24`. MIT licensed.

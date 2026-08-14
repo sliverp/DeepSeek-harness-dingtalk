@@ -104,4 +104,6 @@ pnpm run check
 pnpm pack
 ```
 
+仓库使用 PNPM `10.33.4`；插件运行时要求 Node.js `>=22.19`，不要求 PNPM 11。
+
 协议、消息格式和媒体流程参考钉钉官方 [DingTalk-Real-AI/dingtalk-openclaw-connector](https://github.com/DingTalk-Real-AI/dingtalk-openclaw-connector) `v0.8.24`。本项目使用 MIT 许可证。
