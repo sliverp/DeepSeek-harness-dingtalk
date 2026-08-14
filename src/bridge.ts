@@ -75,7 +75,7 @@ export class DingTalkHarnessBridge {
     if (!this.allowed(message)) return
     const command = extractMessage(message).text.trim().split(/\s+/, 1)[0]?.toLowerCase()
     if (command === '/bot-ping') {
-      await this.sendReply(message, { text: 'pong — DeepSeek Harness 钉钉机器人已连接。', images: [] })
+      await this.sendReply(message, { text: 'pong — DeepSeek Harness 钉钉机器人已连接。', images: [], files: [] })
       return
     }
     if (command === '/bot-help') {
@@ -84,11 +84,15 @@ export class DingTalkHarnessBridge {
           'DeepSeek Harness 钉钉机器人',
           '/bot-ping — 检查连通性',
           '/bot-image-test — 发送蓝色图片，检查图片链路',
+          '/bot-file-test — 发送文本文件，检查文件链路',
           '/bot-status — 查看当前连接状态',
           '/bot-cancel — 取消当前生成',
-          '其他消息会交给当前 Harness 默认模型处理。',
+          '/new — 新建会话并保留旧记录',
+          '其他 Harness 斜命令会直接执行，不会发送给模型。',
+          '普通消息会交给当前 Harness 默认模型处理；图片和普通文件会下载到当前会话工作目录。',
         ].join('\n'),
         images: [],
+        files: [],
       })
       return
     }
@@ -96,6 +100,15 @@ export class DingTalkHarnessBridge {
       await this.sendReply(message, {
         text: '蓝色测试图片发送成功。',
         images: [{ data: OUTBOUND_TEST_PNG, mediaType: 'image/png', name: 'dingtalk-image-test.png' }],
+        files: [],
+      })
+      return
+    }
+    if (command === '/bot-file-test') {
+      await this.sendReply(message, {
+        text: '文件测试发送成功。',
+        images: [],
+        files: [{ data: Buffer.from('DeepSeek Harness DingTalk file delivery is working.\n'), name: 'dingtalk-file-test.txt' }],
       })
       return
     }
@@ -103,20 +116,29 @@ export class DingTalkHarnessBridge {
       await this.sendReply(message, {
         text: '钉钉 Stream 长连接正常，DeepSeek Harness 会话按聊天独立持久化。',
         images: [],
+        files: [],
       })
       return
     }
     if (command === '/bot-cancel') {
       const cancelled = this.requireConversations().cancel(message)
-      await this.sendReply(message, { text: cancelled ? '已请求取消当前生成。' : '当前没有正在生成的回复。', images: [] })
+      await this.sendReply(message, {
+        text: cancelled ? '已请求取消当前生成。' : '当前没有正在生成的回复。', images: [], files: [],
+      })
       return
     }
     try {
-      const reply = await this.requireConversations().process(message, this.requireApi())
+      const content = extractMessage(message).text.trim()
+      const conversations = this.requireConversations()
+      const reply = command === '/new'
+        ? await conversations.startNew(message)
+        : content.startsWith('/')
+          ? await conversations.executeCommand(message)
+          : await conversations.process(message, this.requireApi())
       await this.sendReply(message, reply)
     } catch (error) {
       this.log.error('DingTalk message processing failed: %s', String(error))
-      await this.sendReply(message, { text: '处理消息时发生错误，请稍后重试。', images: [] })
+      await this.sendReply(message, { text: '处理消息时发生错误，请稍后重试。', images: [], files: [] })
     }
   }
 
@@ -135,7 +157,18 @@ export class DingTalkHarnessBridge {
     const text = truncateText(reply.text, this.config.maxReplyChars)
     if (text) await api.sendText(message.sessionWebhook, text)
     for (const image of reply.images.slice(0, this.config.maxReplyImages)) {
+      if (image.data.byteLength > this.config.maxOutboundImageBytes) {
+        this.log.warn('Skipping DingTalk outbound image over %d bytes', this.config.maxOutboundImageBytes)
+        continue
+      }
       await api.sendImage(message.sessionWebhook, image.data, image.name)
+    }
+    for (const file of reply.files.slice(0, this.config.maxReplyFiles)) {
+      if (file.data.byteLength === 0 || file.data.byteLength > this.config.maxOutboundFileBytes) {
+        this.log.warn('Skipping DingTalk outbound file outside the 1..%d byte range', this.config.maxOutboundFileBytes)
+        continue
+      }
+      await api.sendFile(message.sessionWebhook, file.data, file.name)
     }
   }
 

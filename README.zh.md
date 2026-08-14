@@ -6,18 +6,19 @@
 
 - 官方 Stream WebSocket 长连接、心跳和自动重连
 - 单聊和群聊访问策略与白名单
-- 普通文字、Markdown、富文本、语音转写和图片输入
-- 通过官方 `downloadCode` API 下载图片并保存为 Harness 附件
+- 普通文字、Markdown、富文本、语音转写、图片和普通文件输入
+- 通过官方 `downloadCode` API 下载图片与文件；普通文件安全保存到当前 Agent 工作目录
 - 根据模型能力启用图片多模态输入，文本模型得到附件说明
-- 模型文字回复和生成图片上传发送
-- 每个钉钉会话独立、可恢复的 Harness 会话
-- `/bot-ping`、`/bot-help`、`/bot-image-test`、`/bot-status`、`/bot-cancel`
+- 模型回复使用钉钉原生 Markdown，生成图片和工作目录文件可上传发送
+- 完整 Harness Agent Loop：工具调用会正常解析、执行并以结构化事件持久化，只发送最终可见回复
+- 每个钉钉会话独立、可恢复的 Harness 会话；恢复原 Agent preset，并复用已有 live Agent
+- `/new`、Harness 注册斜命令，以及 `/bot-ping`、`/bot-help`、`/bot-image-test`、`/bot-file-test`、`/bot-status`、`/bot-cancel`
 - Client Secret 通过 Harness 凭据服务解析
 
 ## 安装
 
 ```sh
-pnpm dsh plugin --profile web add https://github.com/sliverp/DeepSeek-harness-dingtalk/releases/download/v0.1.0/deepseek-harness-dingtalk-0.1.0.tgz
+pnpm dsh plugin --profile web add github:sliverp/DeepSeek-harness-dingtalk
 ```
 
 本地开发版本：
@@ -54,6 +55,7 @@ pnpm dsh --profile web
     clientId: !!js process.env.DINGTALK_CLIENT_ID
     clientSecretRef: DINGTALK_CLIENT_SECRET
     cwd: !!js process.env.DSH_DINGTALK_CWD ?? process.cwd()
+    agentPreset: standard
 ```
 
 生产环境建议改为白名单：
@@ -64,6 +66,8 @@ pnpm dsh --profile web
     groupPolicy: allowlist
     groupAllowChats: [conversation-id-1]
     imageInputMode: auto
+    maxInboundFileBytes: 20971520
+    maxOutboundFileBytes: 20971520
 ```
 
 访问策略可选 `open`、`allowlist`、`disabled`。机器人收到第一条消息后，可从钉钉回调中的发送者和会话标识配置白名单。
@@ -75,15 +79,21 @@ pnpm dsh --profile web
 ```text
 /bot-ping
 /bot-image-test
+/bot-file-test
 ```
 
-前者应返回 `pong`，后者应返回文字和蓝色图片。再发送普通文字和一张图片，以验证模型和入站附件链路。
+前者应返回 `pong`，其余两个命令应分别返回蓝色图片和文本文件。再发送“我当前有啥文件？”以及一张图片或普通文件，验证工具、图片和文件链路。
+
+## 会话兼容
+
+`0.1.1` 使用新的 `dingtalk-v2` session namespace。旧 `dingtalk-v1` 会话不会删除，仍保留在 Harness 持久化目录中；钉钉通道不再向这些可能已被旧实现污染的会话追加事件，而是从干净的 v2 会话开始。`/new` 会创建新的持久会话并保留已有记录。
 
 ## 安全说明
 
 - Stream 回调会立即确认，避免钉钉重复投递；业务消息 ID 也会去重。
 - `sessionWebhook` 只用于当前消息回复，不记录、不持久化、不发送给模型。
-- 媒体下载和上传均使用钉钉官方 API，发送图片有大小限制。
+- 媒体下载和上传均使用钉钉官方 API；兼容其认证接口返回的 HTTP/HTTPS 临时签名下载地址，图片和普通文件均有数量与大小限制。
+- 入站文件使用安全文件名和私有目录保存；出站只接受最终回复中明确链接的当前工作目录内普通文件，并阻止符号链接逃逸。
 - 生产环境应配合 Harness 最小工具权限和工作目录限制。
 
 ## 开发

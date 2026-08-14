@@ -5,15 +5,26 @@ import { DingTalkHarnessBridge } from './bridge.js'
 import { Config, type Config as DingTalkConfig } from './config.js'
 
 export const name = 'deepseek-harness-dingtalk'
-export const inject = ['agentDefaultModel', 'agents', 'attachments', 'credentials', 'llm', 'sessionPersistence']
+export const inject = [
+  'agentDefaultModel',
+  'agentPresets',
+  'agents',
+  'attachments',
+  'commands',
+  'credentials',
+  'llm',
+  'sessionPersistence',
+]
 export { DingTalkApiClient } from './api.js'
 export { DingTalkHarnessBridge }
 export { Config }
 export type { DingTalkConfig as ConfigType }
 export { detectImageMediaType, extractMessage, inboundContent } from './inbound.js'
+export { collectOutboundFiles } from './outbound-files.js'
+export type { OutboundFile, OutboundFileCollection } from './outbound-files.js'
 export { DingTalkStreamClient } from './stream.js'
 export { parseDingTalkMessage } from './types.js'
-export { SeenMessageIds, sessionIdFor, truncateText, withTimeout } from './util.js'
+export { baseSessionIdOf, newSessionIdFor, SeenMessageIds, sessionIdFor, truncateText, withTimeout } from './util.js'
 
 /** Mount DingTalk Stream and tie teardown to Cordis. */
 export async function apply(ctx: Context, config: DingTalkConfig): Promise<void> {

@@ -7,7 +7,9 @@ const OAPI_BASE = 'https://oapi.dingtalk.com'
 export interface DingTalkApiPort {
   sendText(sessionWebhook: string, text: string): Promise<void>
   sendImage(sessionWebhook: string, data: Uint8Array, fileName?: string): Promise<void>
+  sendFile(sessionWebhook: string, data: Uint8Array, fileName: string): Promise<void>
   downloadImage(downloadCode: string): Promise<Buffer>
+  downloadFile(downloadCode: string): Promise<Buffer>
 }
 
 interface CachedToken {
@@ -23,12 +25,22 @@ export class DingTalkApiClient implements DingTalkApiPort {
   constructor(
     private readonly clientId: string,
     private readonly clientSecret: string,
-    private readonly config: Pick<Config, 'apiTimeoutMs' | 'mediaDownloadTimeoutMs' | 'sendTimeoutMs' | 'sendRetries' | 'maxOutboundImageBytes'>,
+    private readonly config: Pick<Config,
+      | 'apiTimeoutMs'
+      | 'mediaDownloadTimeoutMs'
+      | 'sendTimeoutMs'
+      | 'sendRetries'
+      | 'maxOutboundImageBytes'
+      | 'maxOutboundFileBytes'
+    >,
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
 
   async sendText(sessionWebhook: string, text: string): Promise<void> {
-    await this.sendWebhook(sessionWebhook, { msgtype: 'text', text: { content: text } })
+    await this.sendWebhook(sessionWebhook, {
+      msgtype: 'markdown',
+      markdown: { title: 'DeepSeek Harness', text },
+    })
   }
 
   async sendImage(sessionWebhook: string, data: Uint8Array, fileName = 'dingtalk-image.png'): Promise<void> {
@@ -42,7 +54,28 @@ export class DingTalkApiClient implements DingTalkApiPort {
     })
   }
 
+  async sendFile(sessionWebhook: string, data: Uint8Array, fileName: string): Promise<void> {
+    if (data.byteLength === 0) throw new Error('DingTalk does not allow empty outbound files')
+    if (data.byteLength > this.config.maxOutboundFileBytes) {
+      throw new Error(`DingTalk outbound file exceeds the ${this.config.maxOutboundFileBytes}-byte limit`)
+    }
+    const safeName = safeFileName(fileName, 'dingtalk-file')
+    const mediaId = await this.uploadMedia(data, safeName, 'file')
+    await this.sendWebhook(sessionWebhook, {
+      msgtype: 'file',
+      file: {
+        mediaId,
+        fileName: safeName,
+        fileType: fileExtension(safeName),
+      },
+    })
+  }
+
   async downloadImage(downloadCode: string): Promise<Buffer> {
+    return this.downloadFile(downloadCode)
+  }
+
+  async downloadFile(downloadCode: string): Promise<Buffer> {
     const token = await this.getApiToken()
     const response = await this.requestJson(`${API_BASE}/v1.0/robot/messageFiles/download`, {
       method: 'POST',
@@ -51,10 +84,10 @@ export class DingTalkApiClient implements DingTalkApiPort {
         'x-acs-dingtalk-access-token': token,
       },
       body: JSON.stringify({ downloadCode, robotCode: this.clientId }),
-    }, this.config.apiTimeoutMs, 'DingTalk image URL') as { downloadUrl?: string }
-    const url = requiredHttpsUrl(response.downloadUrl, 'DingTalk image download URL')
+    }, this.config.apiTimeoutMs, 'DingTalk resource URL') as { downloadUrl?: string }
+    const url = requiredHttpUrl(response.downloadUrl, 'DingTalk resource download URL')
     const downloaded = await fetchWithTimeout(this.fetchImpl, url, { method: 'GET' }, this.config.mediaDownloadTimeoutMs)
-    if (!downloaded.ok) throw new Error(`DingTalk image download failed with HTTP ${downloaded.status}`)
+    if (!downloaded.ok) throw new Error(`DingTalk resource download failed with HTTP ${downloaded.status}`)
     return Buffer.from(await downloaded.arrayBuffer())
   }
 
@@ -73,9 +106,14 @@ export class DingTalkApiClient implements DingTalkApiPort {
           body: JSON.stringify(body),
         }, this.config.sendTimeoutMs)
         if (!response.ok) throw new Error(`DingTalk webhook send failed with HTTP ${response.status}`)
-        const result = await parseJsonResponse(response, 'DingTalk webhook send') as { errcode?: number; code?: string }
+        const result = await parseJsonResponse(response, 'DingTalk webhook send') as {
+          errcode?: number
+          code?: string
+          success?: boolean
+        }
         if (result.errcode !== undefined && result.errcode !== 0) throw new Error(`DingTalk webhook returned errcode ${result.errcode}`)
         if (result.code && result.code !== '0') throw new Error(`DingTalk webhook returned code ${result.code}`)
+        if (result.success === false) throw new Error('DingTalk webhook returned success=false')
         return
       } catch (error) {
         lastError = error
@@ -86,22 +124,30 @@ export class DingTalkApiClient implements DingTalkApiPort {
   }
 
   private async uploadImage(data: Uint8Array, fileName: string): Promise<string> {
+    const mediaId = await this.uploadMedia(data, safeFileName(fileName, 'dingtalk-image.png'), 'image')
+    const cleanMediaId = mediaId.replace(/^@/, '')
+    return `https://down.dingtalk.com/media/${encodeURIComponent(cleanMediaId)}`
+  }
+
+  private async uploadMedia(data: Uint8Array, fileName: string, type: 'image' | 'file'): Promise<string> {
     const token = await this.getOapiToken()
     const url = new URL(`${OAPI_BASE}/media/upload`)
     url.searchParams.set('access_token', token)
-    url.searchParams.set('type', 'image')
+    url.searchParams.set('type', type)
     const form = new FormData()
-    form.append('media', new Blob([new Uint8Array(data)], { type: imageContentType(data) }), safeFileName(fileName))
-    const result = await this.requestJson(url.toString(), { method: 'POST', body: form }, this.config.sendTimeoutMs, 'DingTalk image upload') as {
+    form.append('media', new Blob([new Uint8Array(data)], {
+      type: type === 'image' ? imageContentType(data) : 'application/octet-stream',
+    }), fileName)
+    const result = await this.requestJson(url.toString(), { method: 'POST', body: form }, this.config.sendTimeoutMs, `DingTalk ${type} upload`) as {
       errcode?: number
       errmsg?: string
       media_id?: string
     }
     if (result.errcode !== 0 || !result.media_id?.trim()) {
-      throw new Error(`DingTalk image upload failed: ${result.errmsg || `errcode ${String(result.errcode)}`}`)
+      throw new Error(`DingTalk ${type} upload failed: ${result.errmsg || `errcode ${String(result.errcode)}`}`)
     }
-    const mediaId = result.media_id.trim().replace(/^@/, '')
-    return `https://down.dingtalk.com/media/${encodeURIComponent(mediaId)}`
+    const mediaId = result.media_id.trim()
+    return mediaId.startsWith('@') ? mediaId : `@${mediaId}`
   }
 
   private async getApiToken(): Promise<string> {
@@ -169,9 +215,21 @@ function requiredHttpsUrl(value: string | undefined, label: string): string {
   return url.toString()
 }
 
-function safeFileName(value: string): string {
+function requiredHttpUrl(value: string | undefined, label: string): string {
+  if (!value?.trim()) throw new Error(`${label} is missing`)
+  const url = new URL(value)
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error(`${label} must use HTTP or HTTPS`)
+  return url.toString()
+}
+
+function safeFileName(value: string, fallback: string): string {
   const normalized = value.trim().replace(/[\\/\0\r\n]/g, '_')
-  return normalized || 'dingtalk-image.png'
+  return normalized || fallback
+}
+
+function fileExtension(value: string): string {
+  const dot = value.lastIndexOf('.')
+  return dot >= 0 && dot < value.length - 1 ? value.slice(dot + 1).toLowerCase() : 'file'
 }
 
 function escapeMarkdown(value: string): string {

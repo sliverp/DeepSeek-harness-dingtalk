@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SeenMessageIds, sessionIdFor, truncateText, withTimeout } from '../src/util.js'
+import { baseSessionIdOf, newSessionIdFor, SeenMessageIds, sessionIdFor, truncateText, withTimeout } from '../src/util.js'
 import { message } from './fixtures.js'
 
 describe('DingTalk utilities', () => {
@@ -7,7 +7,16 @@ describe('DingTalk utilities', () => {
     const direct = sessionIdFor('account', message('one'))
     expect(sessionIdFor('account', message('two'))).toBe(direct)
     expect(sessionIdFor('account', message('group', { conversationType: '2' }))).not.toBe(direct)
-    expect(direct).toMatch(/^dingtalk-v1-single-[a-f0-9]{32}$/)
+    expect(direct).toMatch(/^dingtalk-v2-single-[a-f0-9]{32}$/)
+  })
+
+  it('mints and recognizes durable successor session ids', () => {
+    const base = sessionIdFor('account', message('one'))
+    const next = newSessionIdFor(base)
+    expect(next).toMatch(new RegExp(`^${base}-new-[a-f0-9-]+$`))
+    expect(baseSessionIdOf(base)).toBe(base)
+    expect(baseSessionIdOf(next)).toBe(base)
+    expect(baseSessionIdOf(base.replace('v2', 'v1'))).toBeUndefined()
   })
 
   it('truncates by Unicode code point', () => {

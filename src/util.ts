@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { DingTalkMessage } from './types.js'
 
 /** Deterministic, non-identifying DSH session id for one DingTalk conversation. */
@@ -7,7 +7,19 @@ export function sessionIdFor(accountId: string, message: Pick<DingTalkMessage, '
   const peer = direct ? (message.senderStaffId || message.senderId || message.conversationId) : message.conversationId
   if (!peer) throw new Error('DingTalk message has no conversation identity')
   const digest = createHash('sha256').update(`${accountId}\0${direct ? 'single' : 'group'}\0${peer}`).digest('hex').slice(0, 32)
-  return `dingtalk-v1-${direct ? 'single' : 'group'}-${digest}`
+  return `dingtalk-v2-${direct ? 'single' : 'group'}-${digest}`
+}
+
+/** Return the deterministic base id for current-version DingTalk sessions. */
+export function baseSessionIdOf(id: string): string | undefined {
+  const match = /^(dingtalk-v2-(?:single|group)-[a-f0-9]{32})(?:-new-[a-f0-9-]+)?$/.exec(id)
+  return match?.[1]
+}
+
+/** Create a collision-resistant successor while retaining the deterministic base. */
+export function newSessionIdFor(baseId: string): string {
+  if (baseSessionIdOf(baseId) !== baseId) throw new Error('DingTalk session base id is invalid')
+  return `${baseId}-new-${randomUUID()}`
 }
 
 /** Bound Unicode text without splitting a code point. */

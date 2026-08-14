@@ -14,12 +14,16 @@ interface Config {
     clientSecretRef: string;
     accountId: string;
     cwd: string;
+    agentPreset: string;
     debug: boolean;
     singlePolicy: AccessMode;
     singleAllowFrom: string[];
     groupPolicy: AccessMode;
     groupAllowChats: string[];
     imageInputMode: ImageInputMode;
+    maxInboundFiles: number;
+    maxInboundFileBytes: number;
+    maxInboundMessageFileBytes: number;
     responseTimeoutMs: number;
     apiTimeoutMs: number;
     mediaDownloadTimeoutMs: number;
@@ -29,6 +33,8 @@ interface Config {
     maxReplyChars: number;
     maxReplyImages: number;
     maxOutboundImageBytes: number;
+    maxReplyFiles: number;
+    maxOutboundFileBytes: number;
     maxInFlightMessages: number;
     maxSeenMessageIds: number;
     systemPrompt: string;
@@ -40,7 +46,9 @@ declare const Config: z__default<Config>;
 interface DingTalkApiPort {
     sendText(sessionWebhook: string, text: string): Promise<void>;
     sendImage(sessionWebhook: string, data: Uint8Array, fileName?: string): Promise<void>;
+    sendFile(sessionWebhook: string, data: Uint8Array, fileName: string): Promise<void>;
     downloadImage(downloadCode: string): Promise<Buffer>;
+    downloadFile(downloadCode: string): Promise<Buffer>;
 }
 /** Official DingTalk OAuth, robot file, OAPI media, and session-webhook client. */
 declare class DingTalkApiClient implements DingTalkApiPort {
@@ -50,12 +58,15 @@ declare class DingTalkApiClient implements DingTalkApiPort {
     private readonly fetchImpl;
     private apiToken;
     private oapiToken;
-    constructor(clientId: string, clientSecret: string, config: Pick<Config, 'apiTimeoutMs' | 'mediaDownloadTimeoutMs' | 'sendTimeoutMs' | 'sendRetries' | 'maxOutboundImageBytes'>, fetchImpl?: typeof fetch);
+    constructor(clientId: string, clientSecret: string, config: Pick<Config, 'apiTimeoutMs' | 'mediaDownloadTimeoutMs' | 'sendTimeoutMs' | 'sendRetries' | 'maxOutboundImageBytes' | 'maxOutboundFileBytes'>, fetchImpl?: typeof fetch);
     sendText(sessionWebhook: string, text: string): Promise<void>;
     sendImage(sessionWebhook: string, data: Uint8Array, fileName?: string): Promise<void>;
+    sendFile(sessionWebhook: string, data: Uint8Array, fileName: string): Promise<void>;
     downloadImage(downloadCode: string): Promise<Buffer>;
+    downloadFile(downloadCode: string): Promise<Buffer>;
     private sendWebhook;
     private uploadImage;
+    private uploadMedia;
     private getApiToken;
     private getOapiToken;
     private requestJson;
@@ -135,18 +146,43 @@ declare class DingTalkHarnessBridge {
     private requireConversations;
 }
 
-/** Build durable DSH content blocks from a DingTalk callback. */
-declare function inboundContent(ctx: Context, config: Config, api: DingTalkApiPort, message: DingTalkMessage, includeImages?: boolean): Promise<ContentBlock[]>;
-/** Extract model-visible text and picture download codes from known DingTalk message types. */
-declare function extractMessage(message: DingTalkMessage): {
+interface DingTalkInboundFile {
+    downloadCode: string;
+    fileName: string;
+}
+interface ExtractedDingTalkMessage {
     text: string;
     imageDownloadCodes: string[];
-};
+    files: DingTalkInboundFile[];
+}
+/** Build durable DSH content blocks from a DingTalk callback. */
+declare function inboundContent(ctx: Context, config: Config, api: DingTalkApiPort, message: DingTalkMessage, includeImages?: boolean, workspaceCwd?: string): Promise<ContentBlock[]>;
+/** Extract model-visible text plus downloadable image and file resources. */
+declare function extractMessage(message: DingTalkMessage): ExtractedDingTalkMessage;
 /** Detect image formats accepted by Harness attachments from magic bytes. */
 declare function detectImageMediaType(data: Uint8Array): ImageMediaType;
 
+/** One workspace file materialized for a DingTalk upload. */
+interface OutboundFile {
+    data: Uint8Array;
+    name: string;
+}
+interface OutboundFileCollection {
+    files: OutboundFile[];
+    warnings: string[];
+}
+/**
+ * Resolve final-answer file links into bounded bytes that can be uploaded by DingTalk.
+ * Only regular files whose canonical path remains inside the Agent workspace pass.
+ */
+declare function collectOutboundFiles(text: string, cwd: string, maxFiles: number, maxFileBytes: number): Promise<OutboundFileCollection>;
+
 /** Deterministic, non-identifying DSH session id for one DingTalk conversation. */
 declare function sessionIdFor(accountId: string, message: Pick<DingTalkMessage, 'conversationType' | 'conversationId' | 'senderStaffId' | 'senderId'>): string;
+/** Return the deterministic base id for current-version DingTalk sessions. */
+declare function baseSessionIdOf(id: string): string | undefined;
+/** Create a collision-resistant successor while retaining the deterministic base. */
+declare function newSessionIdFor(baseId: string): string;
 /** Bound Unicode text without splitting a code point. */
 declare function truncateText(text: string, maxChars: number, suffix?: string): string;
 /** Promise timeout with a stable caller-facing label. */
@@ -172,4 +208,4 @@ declare const _default: {
     apply: typeof apply;
 };
 
-export { Config, Config as ConfigType, DingTalkApiClient, DingTalkHarnessBridge, DingTalkStreamClient, SeenMessageIds, apply, _default as default, detectImageMediaType, extractMessage, inboundContent, inject, name, parseDingTalkMessage, sessionIdFor, truncateText, withTimeout };
+export { Config, Config as ConfigType, DingTalkApiClient, DingTalkHarnessBridge, DingTalkStreamClient, type OutboundFile, type OutboundFileCollection, SeenMessageIds, apply, baseSessionIdOf, collectOutboundFiles, _default as default, detectImageMediaType, extractMessage, inboundContent, inject, name, newSessionIdFor, parseDingTalkMessage, sessionIdFor, truncateText, withTimeout };

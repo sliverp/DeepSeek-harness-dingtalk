@@ -7,7 +7,7 @@ function json(value: unknown, status = 200): Response {
 }
 
 describe('DingTalkApiClient', () => {
-  it('gets a modern token and sends text through the session webhook', async () => {
+  it('gets a modern token and sends replies as native DingTalk Markdown', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(json({ accessToken: 'api-token', expireIn: 7200 }))
       .mockResolvedValueOnce(json({ errcode: 0 }))
@@ -16,7 +16,10 @@ describe('DingTalkApiClient', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     const webhook = fetchMock.mock.calls[1]
     expect(webhook?.[1]).toMatchObject({ method: 'POST', headers: expect.objectContaining({ 'x-acs-dingtalk-access-token': 'api-token' }) })
-    expect(JSON.parse(String(webhook?.[1]?.body))).toEqual({ msgtype: 'text', text: { content: 'hello' } })
+    expect(JSON.parse(String(webhook?.[1]?.body))).toEqual({
+      msgtype: 'markdown',
+      markdown: { title: 'DeepSeek Harness', text: 'hello' },
+    })
   })
 
   it('uploads image media and sends its DingTalk URL as markdown', async () => {
@@ -41,6 +44,31 @@ describe('DingTalkApiClient', () => {
     await expect(api.downloadImage('download-code')).resolves.toEqual(Buffer.from([1, 2, 3]))
   })
 
+  it('accepts an authenticated DingTalk HTTP signed download URL', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({ accessToken: 'api-token', expireIn: 7200 }))
+      .mockResolvedValueOnce(json({ downloadUrl: 'http://download.dingtalk.com/signed/file' }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([4, 5, 6]), { status: 200 }))
+    const api = new DingTalkApiClient('ding-client', 'secret', testConfig(), fetchMock)
+    await expect(api.downloadFile('download-code')).resolves.toEqual(Buffer.from([4, 5, 6]))
+  })
+
+  it('uploads and sends files with the DingTalk-required @ mediaId', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({ errcode: 0, access_token: 'oapi-token', expires_in: 7200 }))
+      .mockResolvedValueOnce(json({ errcode: 0, media_id: '@media-file' }))
+      .mockResolvedValueOnce(json({ accessToken: 'api-token', expireIn: 7200 }))
+      .mockResolvedValueOnce(json({ errcode: 0 }))
+    const api = new DingTalkApiClient('ding-client', 'secret', testConfig(), fetchMock)
+    await api.sendFile('https://api.dingtalk.com/session/send', Buffer.from('csv data'), '../report.csv')
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('type=file')
+    const sent = JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))
+    expect(sent).toEqual({
+      msgtype: 'file',
+      file: { mediaId: '@media-file', fileName: '.._report.csv', fileType: 'csv' },
+    })
+  })
+
   it('retries transient webhook failures and rejects insecure URLs', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(json({ accessToken: 'api-token', expireIn: 7200 }))
@@ -50,5 +78,13 @@ describe('DingTalkApiClient', () => {
     await api.sendText('https://api.dingtalk.com/session/send', 'hello')
     expect(fetchMock).toHaveBeenCalledTimes(3)
     await expect(api.sendText('http://localhost/send', 'hello')).rejects.toThrow('HTTPS')
+  })
+
+  it('does not treat a success=false webhook response as successful', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({ accessToken: 'api-token', expireIn: 7200 }))
+      .mockResolvedValueOnce(json({ success: false }))
+    const api = new DingTalkApiClient('ding-client', 'secret', testConfig(), fetchMock)
+    await expect(api.sendText('https://api.dingtalk.com/session/send', 'hello')).rejects.toThrow('success=false')
   })
 })

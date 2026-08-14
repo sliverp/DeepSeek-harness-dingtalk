@@ -6,18 +6,19 @@ A DeepSeek Harness channel powered by the official `dingtalk-stream` SDK. It use
 
 - Official Stream WebSocket, heartbeat, and automatic reconnection
 - Direct and group policies with allowlists
-- Text, Markdown, rich-text, voice transcription, and image input
-- Official `downloadCode` image retrieval into durable Harness attachments
+- Text, Markdown, rich-text, voice transcription, image, and ordinary-file input
+- Official `downloadCode` retrieval for images and files; ordinary files are safely stored in the Agent workspace
 - Model-aware multimodal input with text-only fallback metadata
-- Model text replies and generated-image upload
-- Persistent, isolated Harness sessions per DingTalk conversation
-- `/bot-ping`, `/bot-help`, `/bot-image-test`, `/bot-status`, `/bot-cancel`
+- Native DingTalk Markdown replies plus generated-image and workspace-file upload
+- Full Harness Agent Loop execution with structured tool events and final-visible-reply-only delivery
+- Persistent, isolated sessions that restore their Agent preset and borrow an existing live Agent writer
+- `/new`, registered Harness slash commands, `/bot-ping`, `/bot-help`, `/bot-image-test`, `/bot-file-test`, `/bot-status`, `/bot-cancel`
 - Client Secret resolution through the Harness credential service
 
 ## Install
 
 ```sh
-pnpm dsh plugin --profile web add https://github.com/sliverp/DeepSeek-harness-dingtalk/releases/download/v0.1.0/deepseek-harness-dingtalk-0.1.0.tgz
+pnpm dsh plugin --profile web add github:sliverp/DeepSeek-harness-dingtalk
 ```
 
 For a local checkout:
@@ -52,6 +53,7 @@ For durable use, put the Client ID in `~/.dsh/.env` and store the Client Secret 
     clientId: !!js process.env.DINGTALK_CLIENT_ID
     clientSecretRef: DINGTALK_CLIENT_SECRET
     cwd: !!js process.env.DSH_DINGTALK_CWD ?? process.cwd()
+    agentPreset: standard
 ```
 
 Restrictive production example:
@@ -62,19 +64,26 @@ Restrictive production example:
     groupPolicy: allowlist
     groupAllowChats: [conversation-id-1]
     imageInputMode: auto
+    maxInboundFileBytes: 20971520
+    maxOutboundFileBytes: 20971520
 ```
 
 Policies accept `open`, `allowlist`, or `disabled`. Combine allowlists with least-privilege Harness tool and workspace permissions.
 
 ## Verify
 
-Send `/bot-ping` and `/bot-image-test`. The bot should return `pong`, followed by a blue diagnostic image. Send ordinary text and an image to verify the model and inbound attachment path.
+Send `/bot-ping`, `/bot-image-test`, and `/bot-file-test`. The bot should return `pong`, a blue diagnostic image, and a text file. Then send “What files do I have?” plus an image or ordinary file to verify tool, image, and file paths.
+
+## Session compatibility
+
+Version `0.1.1` uses the new `dingtalk-v2` session namespace. Existing `dingtalk-v1` sessions are not deleted and remain in Harness persistence, but the channel no longer appends to those potentially polluted sessions. It starts with a clean v2 session instead. `/new` creates another durable session while retaining existing records.
 
 ## Security
 
 - Stream callbacks are acknowledged immediately and business message IDs are deduplicated.
 - A `sessionWebhook` is used only for its originating reply; it is not logged, persisted, or exposed to the model.
-- Media transfer uses official DingTalk APIs and enforces an outbound size limit.
+- Media transfer uses official DingTalk APIs, including authenticated HTTP/HTTPS signed download URLs, with count and byte limits for images and files.
+- Inbound files use safe names and private directories. Outbound delivery accepts only explicitly linked regular files inside the current workspace and rejects symlink escapes.
 
 ## Develop
 

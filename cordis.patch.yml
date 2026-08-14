@@ -5,3 +5,4 @@
         clientId: !!js process.env.DINGTALK_CLIENT_ID
         clientSecretRef: DINGTALK_CLIENT_SECRET
         cwd: !!js process.env.DSH_DINGTALK_CWD ?? process.cwd()
+        agentPreset: standard

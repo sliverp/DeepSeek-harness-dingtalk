@@ -23,10 +23,13 @@ class FakeStream implements DingTalkStreamPort {
 class FakeApi implements DingTalkApiPort {
   readonly texts: string[] = []
   readonly images: Uint8Array[] = []
+  readonly files: Array<{ data: Uint8Array; name: string }> = []
   readonly downloadImage = vi.fn(async () => Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  readonly downloadFile = vi.fn(async () => Buffer.from('file'))
 
   async sendText(_webhook: string, text: string): Promise<void> { this.texts.push(text) }
   async sendImage(_webhook: string, data: Uint8Array): Promise<void> { this.images.push(data) }
+  async sendFile(_webhook: string, data: Uint8Array, name: string): Promise<void> { this.files.push({ data, name }) }
 }
 
 function commandContext(secret: string | null = 'managed-secret'): never {
@@ -43,7 +46,8 @@ function agentContext(): never {
   const events: unknown[] = []
   const ref = { attachmentId: 'sha256:reply', mediaType: 'image/png', bytes: 3, width: 1, height: 1 }
   const agent = {
-    status: 'idle', options: { provider: 'deepseek', model: 'chat' }, session: { events }, inject: vi.fn(),
+    status: 'idle', options: { provider: 'deepseek', model: 'chat' },
+    session: { events, header: { cwd: '/tmp/dingtalk-test' } }, inject: vi.fn(),
     followup: vi.fn(() => {
       events.push({ type: 'assistant/message', data: { message: { content: [
         { type: 'text', text: 'model reply' }, { type: 'image', attachment: ref },
@@ -53,6 +57,8 @@ function agentContext(): never {
     whenIdle: vi.fn(async () => undefined), cancel: vi.fn(),
   }
   ctx.agentDefaultModel = { currentSelection: vi.fn(() => ({ provider: 'deepseek', model: 'chat' })) }
+  ctx.agentPresets = { resolve: vi.fn(async (id: string) => ({ id })), mount: vi.fn() }
+  ctx.commands = { execute: vi.fn(), list: vi.fn(() => []) }
   ctx.llm = { resolveModelInfo: vi.fn(async () => ({ inputModalities: ['text'] })) }
   ctx.agents = { create: vi.fn(async () => ({ agent, dispose: vi.fn(async () => undefined) })), get: vi.fn() }
   ctx.attachments = {
@@ -91,6 +97,17 @@ describe('DingTalkHarnessBridge', () => {
     await stream.emit(message('/bot-image-test'))
     expect(api.texts).toHaveLength(1)
     expect(api.images).toHaveLength(1)
+    await bridge.stop()
+  })
+
+  it('sends the built-in file diagnostic', async () => {
+    const stream = new FakeStream()
+    const api = new FakeApi()
+    const bridge = new DingTalkHarnessBridge(commandContext(), testConfig(), () => stream, () => api)
+    await bridge.start()
+    await stream.emit(message('/bot-file-test'))
+    expect(api.texts).toEqual(['文件测试发送成功。'])
+    expect(api.files.map(file => file.name)).toEqual(['dingtalk-file-test.txt'])
     await bridge.stop()
   })
 
