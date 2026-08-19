@@ -6,6 +6,11 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { DingTalkApiPort } from './api.js'
+import {
+  type ApprovalCommand,
+  type ResolvedApproval,
+  DingTalkApprovalRegistry,
+} from './approvals.js'
 import type { Config } from './config.js'
 import { extractMessage, inboundContent } from './inbound.js'
 import { collectOutboundFiles, type OutboundFile } from './outbound-files.js'
@@ -46,9 +51,12 @@ export class ConversationManager {
   private readonly queues = new Map<string, Promise<unknown>>()
   private readonly activeSessionIds = new Map<string, string>()
   private readonly fileInstructionsReady = new WeakSet<Agent>()
+  private readonly approvals: DingTalkApprovalRegistry
   private persistedIds = new Set<string>()
 
-  constructor(private readonly ctx: Context, private readonly config: Config) {}
+  constructor(private readonly ctx: Context, private readonly config: Config) {
+    this.approvals = new DingTalkApprovalRegistry(config.approvalTimeoutMs)
+  }
 
   /** Snapshot persisted identities once before accepting traffic. */
   async initialize(): Promise<void> {
@@ -72,15 +80,25 @@ export class ConversationManager {
   }
 
   /** Process one inbound message after earlier work in the same DingTalk conversation. */
-  process(message: DingTalkMessage, api: DingTalkApiPort): Promise<ConversationReply> {
+  process(
+    message: DingTalkMessage,
+    api: DingTalkApiPort,
+    sendApprovalPrompt: (text: string) => Promise<void> = () =>
+      Promise.reject(new Error('DingTalk approval prompt sender is unavailable')),
+  ): Promise<ConversationReply> {
     const baseId = this.baseId(message)
-    return this.enqueue(baseId, () => this.processNow(this.activeId(baseId), message, api))
+    return this.enqueue(baseId, () => this.processNow(this.activeId(baseId), message, api, sendApprovalPrompt))
   }
 
   /** Execute a registered Harness slash command without placing it in model history. */
-  executeCommand(message: DingTalkMessage): Promise<ConversationReply> {
+  executeCommand(
+    message: DingTalkMessage,
+    sendApprovalPrompt: (text: string) => Promise<void> = () =>
+      Promise.reject(new Error('DingTalk approval prompt sender is unavailable')),
+  ): Promise<ConversationReply> {
     const baseId = this.baseId(message)
-    return this.enqueue(baseId, () => this.executeCommandNow(this.activeId(baseId), extractCommandLine(message)))
+    return this.enqueue(baseId, () =>
+      this.executeCommandNow(this.activeId(baseId), extractCommandLine(message), sendApprovalPrompt))
   }
 
   /** Start a blank, durable session for one DingTalk conversation and retain its old history. */
@@ -108,20 +126,32 @@ export class ConversationManager {
   /** Cancel active work for one DingTalk conversation. */
   cancel(message: DingTalkMessage): boolean {
     const id = this.activeId(this.baseId(message))
+    const approvalCancelled = this.approvals.cancelConversation(id)
     const agent = this.handles.get(id)?.agent ?? this.ctx.agents.get(SessionId(id))
-    if (agent === undefined || agent.status === 'idle') return false
+    if (agent === undefined || agent.status === 'idle') return approvalCancelled
     agent.cancel({ kind: 'user' })
     return true
   }
 
+  /** Resolve a pending approval from its originating DingTalk conversation. */
+  decideApproval(message: DingTalkMessage, command: ApprovalCommand): ResolvedApproval | undefined {
+    return this.approvals.decide(this.activeId(this.baseId(message)), command)
+  }
+
   /** Dispose every bridge-owned Agent after queued message work settles. */
   async dispose(): Promise<void> {
+    this.approvals.cancelAll()
     await Promise.allSettled(this.queues.values())
     await Promise.allSettled([...this.handles.values()].map(handle => handle.dispose()))
     this.handles.clear()
   }
 
-  private async processNow(id: string, message: DingTalkMessage, api: DingTalkApiPort): Promise<ConversationReply> {
+  private async processNow(
+    id: string,
+    message: DingTalkMessage,
+    api: DingTalkApiPort,
+    sendApprovalPrompt: (text: string) => Promise<void>,
+  ): Promise<ConversationReply> {
     const agent = (await this.getOrCreate(id)).agent
     const content = await inboundContent(
       this.ctx,
@@ -134,32 +164,54 @@ export class ConversationManager {
     await this.waitForIdle(agent, 'DeepSeek Harness agent availability')
     this.ensureFileDeliveryInstructions(agent)
     const start = agent.session.events.length
-    agent.followup(createUserMessage({ content, source: { kind: 'user' } }))
-    await this.waitForIdle(agent, 'DeepSeek Harness response')
-    return this.collectReply(agent, agent.session.events.slice(start))
+    const stopApprovalAnswerer = agent.ctx.on(
+      'approval/request',
+      request => this.approvals.request(id, request, sendApprovalPrompt),
+      { prepend: true },
+    )
+    try {
+      agent.followup(createUserMessage({ content, source: { kind: 'user' } }))
+      await this.waitForIdle(agent, 'DeepSeek Harness response')
+      return this.collectReply(agent, agent.session.events.slice(start))
+    } finally {
+      stopApprovalAnswerer()
+    }
   }
 
-  private async executeCommandNow(id: string, line: string): Promise<ConversationReply> {
+  private async executeCommandNow(
+    id: string,
+    line: string,
+    sendApprovalPrompt: (text: string) => Promise<void>,
+  ): Promise<ConversationReply> {
     const agent = (await this.getOrCreate(id)).agent
     await this.waitForIdle(agent, 'DeepSeek Harness agent availability')
     const commands = this.commands()
-    const execution = await withTimeout(
-      commands.execute(agent, line, AbortSignal.timeout(this.config.responseTimeoutMs)),
-      this.config.responseTimeoutMs,
-      'DeepSeek Harness command',
+    const stopApprovalAnswerer = agent.ctx.on(
+      'approval/request',
+      request => this.approvals.request(id, request, sendApprovalPrompt),
+      { prepend: true },
     )
-    if (execution === undefined) {
-      const available = ['/new', ...commands.list(agent).map(command => `/${command.name}`)]
+    try {
+      const execution = await withTimeout(
+        commands.execute(agent, line, AbortSignal.timeout(this.config.responseTimeoutMs)),
+        this.config.responseTimeoutMs,
+        'DeepSeek Harness command',
+      )
+      if (execution === undefined) {
+        const available = ['/new', ...commands.list(agent).map(command => `/${command.name}`)]
+        return {
+          text: `未知斜命令：${line.split(/\s+/, 1)[0] ?? line}\n可用命令：${available.join('、')}。发送 /bot-help 查看机器人命令。`,
+          images: [],
+          files: [],
+        }
+      }
       return {
-        text: `未知斜命令：${line.split(/\s+/, 1)[0] ?? line}\n可用命令：${available.join('、')}。发送 /bot-help 查看机器人命令。`,
+        text: execution.result.text ?? (execution.result.kind === 'success' ? '命令执行成功。' : '命令执行失败。'),
         images: [],
         files: [],
       }
-    }
-    return {
-      text: execution.result.text ?? (execution.result.kind === 'success' ? '命令执行成功。' : '命令执行失败。'),
-      images: [],
-      files: [],
+    } finally {
+      stopApprovalAnswerer()
     }
   }
 

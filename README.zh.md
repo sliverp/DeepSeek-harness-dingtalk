@@ -12,8 +12,16 @@
 - 模型回复使用钉钉原生 Markdown，生成图片和工作目录文件可上传发送
 - 完整 Harness Agent Loop：工具调用会正常解析、执行并以结构化事件持久化，只发送最终可见回复
 - 每个钉钉会话独立、可恢复的 Harness 会话；恢复原 Agent preset，并复用已有 live Agent
+- 工具审批可在原钉钉会话使用一次性的 `/approve <短码>` 或 `/reject <短码>` 决定
 - `/new`、Harness 注册斜命令，以及 `/bot-ping`、`/bot-help`、`/bot-image-test`、`/bot-file-test`、`/bot-status`、`/bot-cancel`
 - Client Secret 通过 Harness 凭据服务解析
+- 缺少配置或后台鉴权失败时通道保持离线，不阻塞 Harness Web 启动
+
+## 环境要求
+
+- Node.js 22.19 或更高版本
+- pnpm 10.33.4
+- DeepSeek Harness 0.1.0-rc.7 或更高版本
 
 ## 安装
 
@@ -68,9 +76,14 @@ pnpm dsh --profile web
     imageInputMode: auto
     maxInboundFileBytes: 20971520
     maxOutboundFileBytes: 20971520
+    approvalTimeoutMs: 240000
 ```
 
 访问策略可选 `open`、`allowlist`、`disabled`。机器人收到第一条消息后，可从钉钉回调中的发送者和会话标识配置白名单。
+
+连接和鉴权在后台运行。缺少或错误的钉钉凭据只会让该通道保持离线并记录日志，不会阻塞 Harness 启动。
+
+Harness 请求工具审批时，插件会向原钉钉会话发送绑定请求者的六位短码。回复 `/approve <短码>` 只允许该操作一次，回复 `/reject <短码>` 拒绝该操作。短码只能消费一次，不能跨会话使用；原回合等待期间会绕过普通消息容量限制。超时、取消、发送失败或服务退出都会按失败闭合。`approvalTimeoutMs` 必须小于 `responseTimeoutMs`。
 
 ## 验证
 
@@ -82,7 +95,7 @@ pnpm dsh --profile web
 /bot-file-test
 ```
 
-前者应返回 `pong`，其余两个命令应分别返回蓝色图片和文本文件。再发送“我当前有啥文件？”以及一张图片或普通文件，验证工具、图片和文件链路。
+前者应返回 `pong`，其余两个命令应分别返回蓝色图片和文本文件。再发送“我当前有啥文件？”以及一张图片或普通文件，验证工具、图片和文件链路。最后请求一个需要审批的操作，并原样回复机器人给出的 `/approve <短码>` 或 `/reject <短码>`；同一回合应继续或停止，网页不应接管这次审批。
 
 ## 会话兼容
 

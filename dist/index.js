@@ -194,14 +194,8 @@ function imageContentType(data) {
   return "image/png";
 }
 
-// src/conversations.ts
-import { resolveSessionPreset } from "@deepseek-ai/dsh-agent-presets";
-import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { SessionId } from "@deepseek-ai/dsh-session";
-
-// src/inbound.ts
-import { lstat, mkdir, mkdtemp, open, realpath, rm } from "fs/promises";
-import { basename, extname, join, relative, resolve } from "path";
+// src/approvals.ts
+import { randomInt } from "crypto";
 
 // src/util.ts
 import { createHash, randomUUID } from "crypto";
@@ -260,7 +254,126 @@ var SeenMessageIds = class {
   }
 };
 
+// src/approvals.ts
+function parseApprovalCommand(text) {
+  const trimmed = text.trim();
+  if (!/^\/(?:approve|reject)(?:\s|$)/iu.test(trimmed)) return void 0;
+  const match = /^\/(approve|reject)\s+([0-9]{6})$/iu.exec(trimmed);
+  if (match === null) return "invalid";
+  return {
+    code: match[2],
+    outcome: match[1]?.toLowerCase() === "approve" ? "allowed-once" : "rejected"
+  };
+}
+var DingTalkApprovalRegistry = class {
+  constructor(timeoutMs) {
+    this.timeoutMs = timeoutMs;
+  }
+  timeoutMs;
+  pending = /* @__PURE__ */ new Map();
+  /** Send one approval prompt and await its single decision. */
+  async request(conversationId, request, sendPrompt) {
+    if (request.signal?.aborted) return "cancelled";
+    const code = this.createCode(conversationId);
+    const key = approvalKey(conversationId, code);
+    const decision = Promise.withResolvers();
+    let settled = false;
+    let timer;
+    const onAbort = () => {
+      pending.finish("cancelled");
+    };
+    const pending = {
+      conversationId,
+      code,
+      toolName: request.toolName,
+      finish: (outcome) => {
+        if (settled) return false;
+        settled = true;
+        this.pending.delete(key);
+        if (timer !== void 0) clearTimeout(timer);
+        request.signal?.removeEventListener("abort", onAbort);
+        decision.resolve(outcome);
+        return true;
+      }
+    };
+    this.pending.set(key, pending);
+    timer = setTimeout(() => pending.finish("unavailable"), this.timeoutMs);
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await sendPrompt(formatApprovalPrompt(request, code, this.timeoutMs));
+    } catch {
+      pending.finish("unavailable");
+    }
+    return decision.promise;
+  }
+  /** Decide only a request originating from the same DingTalk conversation. */
+  decide(conversationId, command) {
+    const pending = this.pending.get(approvalKey(conversationId, command.code));
+    if (pending === void 0 || !pending.finish(command.outcome)) return void 0;
+    return {
+      code: pending.code,
+      outcome: command.outcome,
+      toolName: pending.toolName
+    };
+  }
+  /** Cancel every pending request for one conversation. */
+  cancelConversation(conversationId) {
+    let cancelled = false;
+    for (const pending of [...this.pending.values()]) {
+      if (pending.conversationId !== conversationId) continue;
+      cancelled = pending.finish("cancelled") || cancelled;
+    }
+    return cancelled;
+  }
+  /** Cancel every pending request during channel teardown. */
+  cancelAll() {
+    for (const pending of [...this.pending.values()]) pending.finish("cancelled");
+  }
+  createCode(conversationId) {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const code = String(randomInt(1e5, 1e6));
+      if (!this.pending.has(approvalKey(conversationId, code))) return code;
+    }
+    throw new Error("dingtalk-channel: could not allocate a unique approval code");
+  }
+};
+function formatApprovalPrompt(request, code, timeoutMs) {
+  const toolName = request.toolName.toLowerCase() === "bash" ? "Bash" : request.toolName;
+  return [
+    toolName + " \u8BF7\u6C42\u6267\u884C\uFF1A" + approvalDetail(request),
+    "\u56DE\u590D /approve " + code + " \u6216 /reject " + code,
+    "\u8BE5\u5BA1\u6279\u5C06\u5728 " + Math.ceil(timeoutMs / 1e3) + " \u79D2\u540E\u5931\u6548\u3002"
+  ].join("\n");
+}
+function approvalDetail(request) {
+  const call = request.callId === void 0 ? void 0 : [...request.agent.session.events].reverse().find((event) => event.type === "tool/call" && event.data.callId === request.callId);
+  if (call?.type === "tool/call") {
+    try {
+      const parsed = JSON.parse(call.data.arguments);
+      if (isRecord(parsed) && typeof parsed.command === "string" && parsed.command.trim()) {
+        return truncateText(parsed.command, 2e3, "\n[\u547D\u4EE4\u5DF2\u622A\u65AD]");
+      }
+    } catch {
+    }
+    if (call.data.arguments.trim()) return truncateText(call.data.arguments, 2e3, "\n[\u53C2\u6570\u5DF2\u622A\u65AD]");
+  }
+  return truncateText(request.reason?.trim() || "\u672A\u63D0\u4F9B\u64CD\u4F5C\u8BF4\u660E\u3002", 2e3, "\n[\u8BF4\u660E\u5DF2\u622A\u65AD]");
+}
+function approvalKey(conversationId, code) {
+  return conversationId + "\0" + code;
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// src/conversations.ts
+import { resolveSessionPreset } from "@deepseek-ai/dsh-agent-presets";
+import { createUserMessage } from "@deepseek-ai/dsh-llm";
+import { SessionId } from "@deepseek-ai/dsh-session";
+
 // src/inbound.ts
+import { lstat, mkdir, mkdtemp, open, realpath, rm } from "fs/promises";
+import { basename, extname, join, relative, resolve } from "path";
 async function inboundContent(ctx, config, api, message, includeImages = true, workspaceCwd = config.cwd) {
   const extracted2 = extractMessage(message);
   const scope = message.conversationType === "1" ? "DingTalk private chat" : "DingTalk group";
@@ -358,7 +471,7 @@ function extractMessage(message) {
       const codes = [];
       const files = [];
       for (const item of items) {
-        if (!isRecord(item)) continue;
+        if (!isRecord2(item)) continue;
         if (typeof item.text === "string" && item.text.trim()) text.push(item.text.trim());
         const code = stringField(item.downloadCode);
         if (!code) continue;
@@ -433,11 +546,11 @@ function detectImageMediaType(data) {
   throw new Error("DingTalk image has an unsupported or unrecognized format");
 }
 function contentObject(value) {
-  if (isRecord(value)) return value;
+  if (isRecord2(value)) return value;
   if (typeof value === "string") {
     try {
       const parsed = JSON.parse(value);
-      return isRecord(parsed) ? parsed : {};
+      return isRecord2(parsed) ? parsed : {};
     } catch {
       return {};
     }
@@ -450,7 +563,7 @@ function stringArray(value) {
 function stringField(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function isRecord(value) {
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function startsWith(data, prefix) {
@@ -582,6 +695,7 @@ var ConversationManager = class {
   constructor(ctx, config) {
     this.ctx = ctx;
     this.config = config;
+    this.approvals = new DingTalkApprovalRegistry(config.approvalTimeoutMs);
   }
   ctx;
   config;
@@ -590,6 +704,7 @@ var ConversationManager = class {
   queues = /* @__PURE__ */ new Map();
   activeSessionIds = /* @__PURE__ */ new Map();
   fileInstructionsReady = /* @__PURE__ */ new WeakSet();
+  approvals;
   persistedIds = /* @__PURE__ */ new Set();
   /** Snapshot persisted identities once before accepting traffic. */
   async initialize() {
@@ -610,14 +725,14 @@ var ConversationManager = class {
     for (const [baseId, candidate] of latest) this.activeSessionIds.set(baseId, candidate.id);
   }
   /** Process one inbound message after earlier work in the same DingTalk conversation. */
-  process(message, api) {
+  process(message, api, sendApprovalPrompt = () => Promise.reject(new Error("DingTalk approval prompt sender is unavailable"))) {
     const baseId = this.baseId(message);
-    return this.enqueue(baseId, () => this.processNow(this.activeId(baseId), message, api));
+    return this.enqueue(baseId, () => this.processNow(this.activeId(baseId), message, api, sendApprovalPrompt));
   }
   /** Execute a registered Harness slash command without placing it in model history. */
-  executeCommand(message) {
+  executeCommand(message, sendApprovalPrompt = () => Promise.reject(new Error("DingTalk approval prompt sender is unavailable"))) {
     const baseId = this.baseId(message);
-    return this.enqueue(baseId, () => this.executeCommandNow(this.activeId(baseId), extractCommandLine(message)));
+    return this.enqueue(baseId, () => this.executeCommandNow(this.activeId(baseId), extractCommandLine(message), sendApprovalPrompt));
   }
   /** Start a blank, durable session for one DingTalk conversation and retain its old history. */
   startNew(message) {
@@ -642,18 +757,24 @@ var ConversationManager = class {
   /** Cancel active work for one DingTalk conversation. */
   cancel(message) {
     const id = this.activeId(this.baseId(message));
+    const approvalCancelled = this.approvals.cancelConversation(id);
     const agent = this.handles.get(id)?.agent ?? this.ctx.agents.get(SessionId(id));
-    if (agent === void 0 || agent.status === "idle") return false;
+    if (agent === void 0 || agent.status === "idle") return approvalCancelled;
     agent.cancel({ kind: "user" });
     return true;
   }
+  /** Resolve a pending approval from its originating DingTalk conversation. */
+  decideApproval(message, command) {
+    return this.approvals.decide(this.activeId(this.baseId(message)), command);
+  }
   /** Dispose every bridge-owned Agent after queued message work settles. */
   async dispose() {
+    this.approvals.cancelAll();
     await Promise.allSettled(this.queues.values());
     await Promise.allSettled([...this.handles.values()].map((handle) => handle.dispose()));
     this.handles.clear();
   }
-  async processNow(id, message, api) {
+  async processNow(id, message, api, sendApprovalPrompt) {
     const agent = (await this.getOrCreate(id)).agent;
     const content = await inboundContent(
       this.ctx,
@@ -666,33 +787,51 @@ var ConversationManager = class {
     await this.waitForIdle(agent, "DeepSeek Harness agent availability");
     this.ensureFileDeliveryInstructions(agent);
     const start = agent.session.events.length;
-    agent.followup(createUserMessage({ content, source: { kind: "user" } }));
-    await this.waitForIdle(agent, "DeepSeek Harness response");
-    return this.collectReply(agent, agent.session.events.slice(start));
+    const stopApprovalAnswerer = agent.ctx.on(
+      "approval/request",
+      (request) => this.approvals.request(id, request, sendApprovalPrompt),
+      { prepend: true }
+    );
+    try {
+      agent.followup(createUserMessage({ content, source: { kind: "user" } }));
+      await this.waitForIdle(agent, "DeepSeek Harness response");
+      return this.collectReply(agent, agent.session.events.slice(start));
+    } finally {
+      stopApprovalAnswerer();
+    }
   }
-  async executeCommandNow(id, line) {
+  async executeCommandNow(id, line, sendApprovalPrompt) {
     const agent = (await this.getOrCreate(id)).agent;
     await this.waitForIdle(agent, "DeepSeek Harness agent availability");
     const commands = this.commands();
-    const execution = await withTimeout(
-      commands.execute(agent, line, AbortSignal.timeout(this.config.responseTimeoutMs)),
-      this.config.responseTimeoutMs,
-      "DeepSeek Harness command"
+    const stopApprovalAnswerer = agent.ctx.on(
+      "approval/request",
+      (request) => this.approvals.request(id, request, sendApprovalPrompt),
+      { prepend: true }
     );
-    if (execution === void 0) {
-      const available = ["/new", ...commands.list(agent).map((command) => `/${command.name}`)];
-      return {
-        text: `\u672A\u77E5\u659C\u547D\u4EE4\uFF1A${line.split(/\s+/, 1)[0] ?? line}
+    try {
+      const execution = await withTimeout(
+        commands.execute(agent, line, AbortSignal.timeout(this.config.responseTimeoutMs)),
+        this.config.responseTimeoutMs,
+        "DeepSeek Harness command"
+      );
+      if (execution === void 0) {
+        const available = ["/new", ...commands.list(agent).map((command) => `/${command.name}`)];
+        return {
+          text: `\u672A\u77E5\u659C\u547D\u4EE4\uFF1A${line.split(/\s+/, 1)[0] ?? line}
 \u53EF\u7528\u547D\u4EE4\uFF1A${available.join("\u3001")}\u3002\u53D1\u9001 /bot-help \u67E5\u770B\u673A\u5668\u4EBA\u547D\u4EE4\u3002`,
+          images: [],
+          files: []
+        };
+      }
+      return {
+        text: execution.result.text ?? (execution.result.kind === "success" ? "\u547D\u4EE4\u6267\u884C\u6210\u529F\u3002" : "\u547D\u4EE4\u6267\u884C\u5931\u8D25\u3002"),
         images: [],
         files: []
       };
+    } finally {
+      stopApprovalAnswerer();
     }
-    return {
-      text: execution.result.text ?? (execution.result.kind === "success" ? "\u547D\u4EE4\u6267\u884C\u6210\u529F\u3002" : "\u547D\u4EE4\u6267\u884C\u5931\u8D25\u3002"),
-      images: [],
-      files: []
-    };
   }
   async includeImages(agent) {
     if (this.config.imageInputMode === "always") return true;
@@ -865,7 +1004,7 @@ function parseDingTalkMessage(value) {
   } catch {
     throw new Error("DingTalk Stream callback data is not valid JSON");
   }
-  if (!isRecord2(parsed)) throw new Error("DingTalk Stream callback data must be an object");
+  if (!isRecord3(parsed)) throw new Error("DingTalk Stream callback data must be an object");
   const msgId = requiredString(parsed, "msgId");
   const conversationId = requiredString(parsed, "conversationId");
   const conversationType = requiredString(parsed, "conversationType");
@@ -891,7 +1030,7 @@ function requiredHttpsUrl2(value, key) {
   if (url.protocol !== "https:") throw new Error(`DingTalk message ${key} must use HTTPS`);
   return url.toString();
 }
-function isRecord2(value) {
+function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -960,6 +1099,9 @@ var DingTalkHarnessBridge = class {
     this.streamFactory = streamFactory;
     this.apiFactory = apiFactory;
     if (!isAbsolute2(config.cwd)) throw new Error(`dingtalk-channel: cwd must be absolute, got ${JSON.stringify(config.cwd)}`);
+    if (config.approvalTimeoutMs >= config.responseTimeoutMs) {
+      throw new Error("dingtalk-channel: approvalTimeoutMs must be less than responseTimeoutMs");
+    }
     this.log = ctx.logger("deepseek-harness-dingtalk");
     this.seen = new SeenMessageIds(config.maxSeenMessageIds);
   }
@@ -1013,7 +1155,11 @@ var DingTalkHarnessBridge = class {
   }
   async trackMessage(message) {
     if (this.stopping || this.seen.hasOrAdd(message.msgId)) return;
-    while (this.inFlight.size >= this.config.maxInFlightMessages && !this.stopping) await Promise.race(this.inFlight);
+    const text = extractMessage(message).text.trim();
+    const bypassCapacity = text.toLowerCase() === "/bot-cancel" || parseApprovalCommand(text) !== void 0;
+    while (!bypassCapacity && this.inFlight.size >= this.config.maxInFlightMessages && !this.stopping) {
+      await Promise.race(this.inFlight);
+    }
     if (this.stopping) return;
     const task = this.handleMessage(message).catch((error) => {
       this.log.error("DingTalk message %s failed: %s", shortId2(message.msgId), String(error));
@@ -1024,7 +1170,23 @@ var DingTalkHarnessBridge = class {
   }
   async handleMessage(message) {
     if (!this.allowed(message)) return;
-    const command = extractMessage(message).text.trim().split(/\s+/, 1)[0]?.toLowerCase();
+    const content = extractMessage(message).text.trim();
+    const approvalCommand = parseApprovalCommand(content);
+    if (approvalCommand === "invalid") {
+      await this.sendReply(message, {
+        text: "\u5BA1\u6279\u547D\u4EE4\u683C\u5F0F\u4E0D\u6B63\u786E\u3002\u8BF7\u56DE\u590D /approve 123456 \u6216 /reject 123456\u3002",
+        images: [],
+        files: []
+      });
+      return;
+    }
+    if (approvalCommand !== void 0) {
+      const resolved = this.requireConversations().decideApproval(message, approvalCommand);
+      const text = resolved === void 0 ? "\u6CA1\u6709\u627E\u5230\u5F85\u5904\u7406\u7684\u5BA1\u6279 " + approvalCommand.code + "\uFF1B\u5B83\u53EF\u80FD\u5DF2\u5B8C\u6210\u3001\u53D6\u6D88\u6216\u8D85\u65F6\u3002" : resolved.outcome === "allowed-once" ? "\u5DF2\u6279\u51C6 " + resolved.toolName + "\uFF08" + resolved.code + "\uFF09\uFF0C\u6B63\u5728\u7EE7\u7EED\u6267\u884C\u3002" : "\u5DF2\u62D2\u7EDD " + resolved.toolName + "\uFF08" + resolved.code + "\uFF09\u3002";
+      await this.sendReply(message, { text, images: [], files: [] });
+      return;
+    }
+    const command = content.split(/\s+/, 1)[0]?.toLowerCase();
     if (command === "/bot-ping") {
       await this.sendReply(message, { text: "pong \u2014 DeepSeek Harness \u9489\u9489\u673A\u5668\u4EBA\u5DF2\u8FDE\u63A5\u3002", images: [], files: [] });
       return;
@@ -1039,6 +1201,8 @@ var DingTalkHarnessBridge = class {
           "/bot-status \u2014 \u67E5\u770B\u5F53\u524D\u8FDE\u63A5\u72B6\u6001",
           "/bot-cancel \u2014 \u53D6\u6D88\u5F53\u524D\u751F\u6210",
           "/new \u2014 \u65B0\u5EFA\u4F1A\u8BDD\u5E76\u4FDD\u7559\u65E7\u8BB0\u5F55",
+          "/approve 123456 \u2014 \u6279\u51C6\u4E00\u6B21\u5F85\u5904\u7406\u5DE5\u5177\u8C03\u7528",
+          "/reject 123456 \u2014 \u62D2\u7EDD\u4E00\u6B21\u5F85\u5904\u7406\u5DE5\u5177\u8C03\u7528",
           "\u5176\u4ED6 Harness \u659C\u547D\u4EE4\u4F1A\u76F4\u63A5\u6267\u884C\uFF0C\u4E0D\u4F1A\u53D1\u9001\u7ED9\u6A21\u578B\u3002",
           "\u666E\u901A\u6D88\u606F\u4F1A\u4EA4\u7ED9\u5F53\u524D Harness \u9ED8\u8BA4\u6A21\u578B\u5904\u7406\uFF1B\u56FE\u7247\u548C\u666E\u901A\u6587\u4EF6\u4F1A\u4E0B\u8F7D\u5230\u5F53\u524D\u4F1A\u8BDD\u5DE5\u4F5C\u76EE\u5F55\u3002"
         ].join("\n"),
@@ -1081,9 +1245,9 @@ var DingTalkHarnessBridge = class {
       return;
     }
     try {
-      const content = extractMessage(message).text.trim();
       const conversations = this.requireConversations();
-      const reply = command === "/new" ? await conversations.startNew(message) : content.startsWith("/") ? await conversations.executeCommand(message) : await conversations.process(message, this.requireApi());
+      const sendApprovalPrompt = (text) => this.sendReply(message, { text, images: [], files: [] });
+      const reply = command === "/new" ? await conversations.startNew(message) : content.startsWith("/") ? await conversations.executeCommand(message, sendApprovalPrompt) : await conversations.process(message, this.requireApi(), sendApprovalPrompt);
       await this.sendReply(message, reply);
     } catch (error) {
       this.log.error("DingTalk message processing failed: %s", String(error));
@@ -1148,6 +1312,7 @@ var Config = z.object({
   maxInboundFileBytes: z.number().step(1).min(1024).max(1024 * 1024 * 1024).default(20 * 1024 * 1024),
   maxInboundMessageFileBytes: z.number().step(1).min(1024).max(2 * 1024 * 1024 * 1024).default(50 * 1024 * 1024),
   responseTimeoutMs: z.number().step(1).min(1).default(3e5),
+  approvalTimeoutMs: z.number().step(1).min(1e3).default(24e4),
   apiTimeoutMs: z.number().step(1).min(1).default(15e3),
   mediaDownloadTimeoutMs: z.number().step(1).min(1).default(3e4),
   sendTimeoutMs: z.number().step(1).min(1).default(3e4),
@@ -1161,7 +1326,7 @@ var Config = z.object({
   maxInFlightMessages: z.number().step(1).min(1).max(100).default(8),
   maxSeenMessageIds: z.number().step(1).min(100).max(1e5).default(5e3),
   systemPrompt: z.string().default(
-    "You are replying through DingTalk. Keep replies clear and suitable for chat. Do not reveal credentials, session webhooks, or internal system data. When a request needs an interactive approval that DingTalk cannot provide, explain what approval is needed instead of waiting indefinitely."
+    "You are replying through DingTalk. Keep replies clear and suitable for chat. Do not reveal credentials, session webhooks, or internal system data. Interactive tool approvals are routed to the same DingTalk conversation through /approve and /reject commands; wait for the recorded decision and never fabricate one."
   )
 });
 
@@ -1171,23 +1336,35 @@ var inject = [
   "agentDefaultModel",
   "agentPresets",
   "agents",
+  "approval",
   "attachments",
   "commands",
   "credentials",
   "llm",
   "sessionPersistence"
 ];
-async function apply(ctx, config) {
-  const bridge = new DingTalkHarnessBridge(ctx, config);
-  await ctx.effect(async function* () {
-    yield async () => bridge.stop();
-    await bridge.start();
+function mountBridge(ctx, bridge) {
+  const log = ctx.logger("deepseek-harness-dingtalk");
+  ctx.effect(() => {
+    const startup = Promise.resolve().then(() => bridge.start()).catch(async (error) => {
+      await Promise.allSettled([bridge.stop()]);
+      log.warn("DingTalk channel remains offline: %s. Harness startup is unaffected.", String(error));
+    });
+    return async () => {
+      await startup;
+      await bridge.stop();
+    };
   }, "deepseek-harness-dingtalk.stream");
+}
+function apply(ctx, config) {
+  const bridge = new DingTalkHarnessBridge(ctx, config);
+  mountBridge(ctx, bridge);
 }
 var index_default = { name, inject, Config, apply };
 export {
   Config,
   DingTalkApiClient,
+  DingTalkApprovalRegistry,
   DingTalkHarnessBridge,
   DingTalkStreamClient,
   SeenMessageIds,
@@ -1197,10 +1374,13 @@ export {
   index_default as default,
   detectImageMediaType,
   extractMessage,
+  formatApprovalPrompt,
   inboundContent,
   inject,
+  mountBridge,
   name,
   newSessionIdFor,
+  parseApprovalCommand,
   parseDingTalkMessage,
   sessionIdFor,
   truncateText,

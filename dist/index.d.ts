@@ -1,6 +1,7 @@
 import * as z from '@deepseek-ai/schemastery';
 import z__default from '@deepseek-ai/schemastery';
 import { Context } from '@deepseek-ai/cordis';
+import { ApprovalOutcome, ApprovalRequest } from '@deepseek-ai/dsh-user-approval';
 import { ImageMediaType } from '@deepseek-ai/dsh-attachment';
 import { ContentBlock } from '@deepseek-ai/dsh-llm';
 
@@ -25,6 +26,7 @@ interface Config {
     maxInboundFileBytes: number;
     maxInboundMessageFileBytes: number;
     responseTimeoutMs: number;
+    approvalTimeoutMs: number;
     apiTimeoutMs: number;
     mediaDownloadTimeoutMs: number;
     sendTimeoutMs: number;
@@ -145,6 +147,37 @@ declare class DingTalkHarnessBridge {
     private requireConversations;
 }
 
+/** A one-shot approval decision sent from a DingTalk conversation. */
+interface ApprovalCommand {
+    code: string;
+    outcome: Extract<ApprovalOutcome, 'allowed-once' | 'rejected'>;
+}
+/** The pending request resolved by an approval command. */
+interface ResolvedApproval {
+    code: string;
+    outcome: ApprovalCommand['outcome'];
+    toolName: string;
+}
+/** Parse approval and rejection commands without forwarding malformed decisions to the model. */
+declare function parseApprovalCommand(text: string): ApprovalCommand | 'invalid' | undefined;
+/** Owns requester-bound, expiring approval decisions for the DingTalk channel. */
+declare class DingTalkApprovalRegistry {
+    private readonly timeoutMs;
+    private readonly pending;
+    constructor(timeoutMs: number);
+    /** Send one approval prompt and await its single decision. */
+    request(conversationId: string, request: ApprovalRequest, sendPrompt: (text: string) => Promise<void>): Promise<ApprovalOutcome>;
+    /** Decide only a request originating from the same DingTalk conversation. */
+    decide(conversationId: string, command: ApprovalCommand): ResolvedApproval | undefined;
+    /** Cancel every pending request for one conversation. */
+    cancelConversation(conversationId: string): boolean;
+    /** Cancel every pending request during channel teardown. */
+    cancelAll(): void;
+    private createCode;
+}
+/** Render the structured tool call associated with one Harness approval request. */
+declare function formatApprovalPrompt(request: ApprovalRequest, code: string, timeoutMs: number): string;
+
 interface DingTalkInboundFile {
     downloadCode: string;
     fileName: string;
@@ -198,8 +231,14 @@ declare class SeenMessageIds {
 declare const name = "deepseek-harness-dingtalk";
 declare const inject: string[];
 
-/** Mount DingTalk Stream and tie teardown to Cordis. */
-declare function apply(ctx: Context, config: Config): Promise<void>;
+interface DingTalkBridgeLifecycle {
+    start(): Promise<void>;
+    stop(): Promise<void>;
+}
+/** Mount DingTalk Stream in the background and tie teardown to Cordis. */
+declare function mountBridge(ctx: Context, bridge: DingTalkBridgeLifecycle): void;
+/** Create and mount DingTalk Stream without awaiting external authentication. */
+declare function apply(ctx: Context, config: Config): void;
 declare const _default: {
     name: string;
     inject: string[];
@@ -207,4 +246,4 @@ declare const _default: {
     apply: typeof apply;
 };
 
-export { Config, Config as ConfigType, DingTalkApiClient, DingTalkHarnessBridge, DingTalkStreamClient, type OutboundFile, type OutboundFileCollection, SeenMessageIds, apply, baseSessionIdOf, collectOutboundFiles, _default as default, detectImageMediaType, extractMessage, inboundContent, inject, name, newSessionIdFor, parseDingTalkMessage, sessionIdFor, truncateText, withTimeout };
+export { type ApprovalCommand, Config, Config as ConfigType, DingTalkApiClient, DingTalkApprovalRegistry, DingTalkHarnessBridge, DingTalkStreamClient, type OutboundFile, type OutboundFileCollection, type ResolvedApproval, SeenMessageIds, apply, baseSessionIdOf, collectOutboundFiles, _default as default, detectImageMediaType, extractMessage, formatApprovalPrompt, inboundContent, inject, mountBridge, name, newSessionIdFor, parseApprovalCommand, parseDingTalkMessage, sessionIdFor, truncateText, withTimeout };

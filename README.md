@@ -12,9 +12,16 @@ A DeepSeek Harness channel powered by the official `dingtalk-stream` SDK. It use
 - Native DingTalk Markdown replies plus generated-image and workspace-file upload
 - Full Harness Agent Loop execution with structured tool events and final-visible-reply-only delivery
 - Persistent, isolated sessions that restore their Agent preset and borrow an existing live Agent writer
+- Same-conversation `/approve <code>` and `/reject <code>` decisions for one-shot tool approvals
 - `/new`, registered Harness slash commands, `/bot-ping`, `/bot-help`, `/bot-image-test`, `/bot-file-test`, `/bot-status`, `/bot-cancel`
 - Client Secret resolution through the Harness credential service
 - Dormant startup when Client ID or Client Secret is not configured, so installation alone never blocks Harness Web
+
+## Requirements
+
+- Node.js 22.19 or later
+- pnpm 10.33.4
+- DeepSeek Harness 0.1.0-rc.7 or later
 
 ## Install
 
@@ -67,13 +74,18 @@ Restrictive production example:
     imageInputMode: auto
     maxInboundFileBytes: 20971520
     maxOutboundFileBytes: 20971520
+    approvalTimeoutMs: 240000
 ```
 
 Policies accept `open`, `allowlist`, or `disabled`. Combine allowlists with least-privilege Harness tool and workspace permissions.
 
+Connection and authentication run in the background. Missing or invalid DingTalk credentials leave this channel offline and are logged without blocking Harness startup.
+
+When Harness requests tool approval, the plugin sends a requester-bound six-digit code to the originating conversation. Reply `/approve <code>` to allow that operation once or `/reject <code>` to deny it. Codes are one-shot, cannot cross conversations, bypass ordinary message capacity while the original turn waits, and fail closed on timeout, cancellation, send failure, or shutdown. `approvalTimeoutMs` must remain below `responseTimeoutMs`.
+
 ## Verify
 
-Send `/bot-ping`, `/bot-image-test`, and `/bot-file-test`. The bot should return `pong`, a blue diagnostic image, and a text file. Then send “What files do I have?” plus an image or ordinary file to verify tool, image, and file paths.
+Send `/bot-ping`, `/bot-image-test`, and `/bot-file-test`. The bot should return `pong`, a blue diagnostic image, and a text file. Then send “What files do I have?” plus an image or ordinary file to verify tool, image, and file paths. Request an operation that needs approval and reply with the exact `/approve <code>` or `/reject <code>` shown; the same turn should continue or stop without using the Web approval panel.
 
 ## Session compatibility
 

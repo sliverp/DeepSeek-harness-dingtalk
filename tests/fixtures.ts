@@ -19,6 +19,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     maxInboundFileBytes: 20 * 1024 * 1024,
     maxInboundMessageFileBytes: 50 * 1024 * 1024,
     responseTimeoutMs: 1_000,
+    approvalTimeoutMs: 500,
     apiTimeoutMs: 1_000,
     mediaDownloadTimeoutMs: 1_000,
     sendTimeoutMs: 1_000,

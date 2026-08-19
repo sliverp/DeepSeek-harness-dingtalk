@@ -51,6 +51,7 @@ function agentContext(): never {
   const agent = {
     status: 'idle', options: { provider: 'deepseek', model: 'chat' },
     session: { events, header: { cwd: '/tmp/dingtalk-test' } }, inject: vi.fn(),
+    ctx: { on: vi.fn(() => vi.fn()) },
     followup: vi.fn(() => {
       events.push({ type: 'assistant/message', data: { message: { content: [
         { type: 'text', text: 'model reply' }, { type: 'image', attachment: ref },

@@ -23,6 +23,7 @@ export interface Config {
   maxInboundFileBytes: number
   maxInboundMessageFileBytes: number
   responseTimeoutMs: number
+  approvalTimeoutMs: number
   apiTimeoutMs: number
   mediaDownloadTimeoutMs: number
   sendTimeoutMs: number
@@ -55,6 +56,7 @@ export const Config: z<Config> = z.object({
   maxInboundFileBytes: z.number().step(1).min(1_024).max(1024 * 1024 * 1024).default(20 * 1024 * 1024),
   maxInboundMessageFileBytes: z.number().step(1).min(1_024).max(2 * 1024 * 1024 * 1024).default(50 * 1024 * 1024),
   responseTimeoutMs: z.number().step(1).min(1).default(300_000),
+  approvalTimeoutMs: z.number().step(1).min(1_000).default(240_000),
   apiTimeoutMs: z.number().step(1).min(1).default(15_000),
   mediaDownloadTimeoutMs: z.number().step(1).min(1).default(30_000),
   sendTimeoutMs: z.number().step(1).min(1).default(30_000),
@@ -69,7 +71,7 @@ export const Config: z<Config> = z.object({
   maxSeenMessageIds: z.number().step(1).min(100).max(100_000).default(5_000),
   systemPrompt: z.string().default(
     'You are replying through DingTalk. Keep replies clear and suitable for chat. '
-    + 'Do not reveal credentials, session webhooks, or internal system data. When a request needs an interactive approval '
-    + 'that DingTalk cannot provide, explain what approval is needed instead of waiting indefinitely.',
+    + 'Do not reveal credentials, session webhooks, or internal system data. Interactive tool approvals are routed to the '
+    + 'same DingTalk conversation through /approve and /reject commands; wait for the recorded decision and never fabricate one.',
   ),
 })

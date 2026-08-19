@@ -17,6 +17,7 @@ describe('ConversationManager', () => {
     const agent = {
       status: 'idle', options: { provider: 'deepseek', model: 'chat' },
       session: { events, header: { cwd: '/tmp/dingtalk-test' } }, inject: vi.fn(),
+      ctx: { on: vi.fn(() => vi.fn()) },
       followup: vi.fn(() => {
         events.push({ type: 'assistant/message', data: { message: { content: [
           { type: 'text', text: 'hello dingtalk' }, { type: 'image', attachment: ref },
@@ -62,6 +63,7 @@ describe('ConversationManager', () => {
     const agent = {
       status: 'idle', options: { provider: 'deepseek', model: 'chat' },
       session: { events: [], header: { cwd: '/tmp/dingtalk-test' } }, inject: vi.fn(),
+      ctx: { on: vi.fn(() => vi.fn()) },
       followup: vi.fn(), whenIdle: vi.fn(async () => undefined),
     }
     const execute = vi.fn(async (_agent: unknown, line: string) => line === '/compact'
@@ -89,6 +91,7 @@ describe('ConversationManager', () => {
       return {
         status: 'idle', options: { provider: 'deepseek', model: 'chat' },
         session: { events, header: { cwd: '/tmp/dingtalk-test' } }, inject: vi.fn(),
+        ctx: { on: vi.fn(() => vi.fn()) },
         followup: vi.fn(() => {
           events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: `reply-${index}` }] } } })
           events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
@@ -127,6 +130,7 @@ describe('ConversationManager', () => {
     const agent = {
       status: 'idle', options: { provider: 'deepseek', model: 'chat' },
       session: { events, header: { cwd: '/tmp/dingtalk-test' } }, inject: vi.fn(),
+      ctx: { on: vi.fn(() => vi.fn()) },
       followup: vi.fn(() => {
         events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'resumed' }] } } })
         events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
@@ -171,6 +175,7 @@ describe('ConversationManager', () => {
     const agent = {
       status: 'idle', options: { provider: 'deepseek', model: 'chat' },
       session: { events, header: { cwd: '/tmp/dingtalk-test' } }, inject: vi.fn(),
+      ctx: { on: vi.fn(() => vi.fn()) },
       followup: vi.fn(() => {
         events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'fallback reply' }] } } })
         events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
@@ -204,6 +209,7 @@ describe('ConversationManager', () => {
     const events: unknown[] = []
     const agent = {
       status: 'idle', options: { provider: 'deepseek', model: 'chat' }, session: { events, header: { cwd } }, inject: vi.fn(),
+      ctx: { on: vi.fn(() => vi.fn()) },
       followup: vi.fn(() => {
         events.push({ type: 'assistant/message', data: { message: { content: [
           { type: 'text', text: 'intermediate tool planning' },
