@@ -4,7 +4,7 @@ A DeepSeek Harness channel powered by the official `dingtalk-stream` SDK. It use
 
 ## Features
 
-- Official Stream WebSocket, heartbeat, and automatic reconnection
+- Official Stream WebSocket and heartbeat, with plugin-supervised reconnect that contains SDK promise failures
 - Direct and group policies with allowlists
 - Text, Markdown, rich-text, voice transcription, image, and ordinary-file input
 - Official `downloadCode` retrieval for images and files; ordinary files are safely stored in the Agent workspace
@@ -75,17 +75,20 @@ Restrictive production example:
     maxInboundFileBytes: 20971520
     maxOutboundFileBytes: 20971520
     approvalTimeoutMs: 240000
+    reconnectDelayMs: 1000
 ```
 
 Policies accept `open`, `allowlist`, or `disabled`. Combine allowlists with least-privilege Harness tool and workspace permissions.
 
-Connection and authentication run in the background. Missing or invalid DingTalk credentials leave this channel offline and are logged without blocking Harness startup.
+Connection and authentication run in the background. Missing or invalid DingTalk credentials leave this channel offline and are logged without blocking Harness startup. The official SDK's built-in reconnect can leave endpoint-discovery failures as unhandled promises, so the plugin disables that path and supervises retries at `reconnectDelayMs` (1,000 milliseconds by default). Temporary DNS, authentication-endpoint, or WebSocket failures keep DingTalk offline and retrying without terminating Harness.
 
 When Harness requests tool approval, the plugin sends a requester-bound six-digit code to the originating conversation. Reply `/approve <code>` to allow that operation once or `/reject <code>` to deny it. Codes are one-shot, cannot cross conversations, bypass ordinary message capacity while the original turn waits, and fail closed on timeout, cancellation, send failure, or shutdown. `approvalTimeoutMs` must remain below `responseTimeoutMs`.
 
 ## Verify
 
 Send `/bot-ping`, `/bot-image-test`, and `/bot-file-test`. The bot should return `pong`, a blue diagnostic image, and a text file. Then send “What files do I have?” plus an image or ordinary file to verify tool, image, and file paths. Request an operation that needs approval and reply with the exact `/approve <code>` or `/reject <code>` shown; the same turn should continue or stop without using the Web approval panel.
+
+To verify lifecycle isolation, temporarily make the DingTalk endpoint unreachable. The log should report supervised reconnect failures at `reconnectDelayMs` while Harness Web continues returning HTTP 200; DingTalk should reconnect on its own after network recovery.
 
 ## Session compatibility
 

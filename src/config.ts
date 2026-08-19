@@ -28,6 +28,7 @@ export interface Config {
   mediaDownloadTimeoutMs: number
   sendTimeoutMs: number
   handshakeTimeoutMs: number
+  reconnectDelayMs: number
   sendRetries: number
   maxReplyChars: number
   maxReplyImages: number
@@ -61,6 +62,7 @@ export const Config: z<Config> = z.object({
   mediaDownloadTimeoutMs: z.number().step(1).min(1).default(30_000),
   sendTimeoutMs: z.number().step(1).min(1).default(30_000),
   handshakeTimeoutMs: z.number().step(1).min(1).default(15_000),
+  reconnectDelayMs: z.number().step(1).min(100).max(300_000).default(1_000),
   sendRetries: z.number().step(1).min(0).max(5).default(2),
   maxReplyChars: z.number().step(1).min(100).max(30_000).default(20_000),
   maxReplyImages: z.number().step(1).min(0).max(9).default(4),

@@ -4,7 +4,7 @@
 
 ## 功能
 
-- 官方 Stream WebSocket 长连接、心跳和自动重连
+- 官方 Stream WebSocket 长连接和心跳；插件托管自动重连并闭合 SDK 的异步失败
 - 单聊和群聊访问策略与白名单
 - 普通文字、Markdown、富文本、语音转写、图片和普通文件输入
 - 通过官方 `downloadCode` API 下载图片与文件；普通文件安全保存到当前 Agent 工作目录
@@ -77,11 +77,12 @@ pnpm dsh --profile web
     maxInboundFileBytes: 20971520
     maxOutboundFileBytes: 20971520
     approvalTimeoutMs: 240000
+    reconnectDelayMs: 1000
 ```
 
 访问策略可选 `open`、`allowlist`、`disabled`。机器人收到第一条消息后，可从钉钉回调中的发送者和会话标识配置白名单。
 
-连接和鉴权在后台运行。缺少或错误的钉钉凭据只会让该通道保持离线并记录日志，不会阻塞 Harness 启动。
+连接和鉴权在后台运行。缺少或错误的钉钉凭据只会让该通道保持离线并记录日志，不会阻塞 Harness 启动。官方 SDK 自带的自动重连会把端点发现失败留成未处理 Promise，因此插件会禁用该路径并以 `reconnectDelayMs`（默认 1,000 毫秒）自行监督重连；DNS、鉴权端点或 WebSocket 临时失败只会让钉钉离线和继续重试，不能退出 Harness 进程。
 
 Harness 请求工具审批时，插件会向原钉钉会话发送绑定请求者的六位短码。回复 `/approve <短码>` 只允许该操作一次，回复 `/reject <短码>` 拒绝该操作。短码只能消费一次，不能跨会话使用；原回合等待期间会绕过普通消息容量限制。超时、取消、发送失败或服务退出都会按失败闭合。`approvalTimeoutMs` 必须小于 `responseTimeoutMs`。
 
@@ -96,6 +97,8 @@ Harness 请求工具审批时，插件会向原钉钉会话发送绑定请求者
 ```
 
 前者应返回 `pong`，其余两个命令应分别返回蓝色图片和文本文件。再发送“我当前有啥文件？”以及一张图片或普通文件，验证工具、图片和文件链路。最后请求一个需要审批的操作，并原样回复机器人给出的 `/approve <短码>` 或 `/reject <短码>`；同一回合应继续或停止，网页不应接管这次审批。
+
+异步隔离可通过暂时让钉钉端点不可达来验证：日志应报告重连失败并按 `reconnectDelayMs` 重试，同时 Harness Web 必须继续返回 HTTP 200；网络恢复后钉钉连接应自行恢复。
 
 ## 会话兼容
 

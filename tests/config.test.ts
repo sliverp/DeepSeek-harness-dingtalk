@@ -6,5 +6,6 @@ describe('DingTalk configuration', () => {
     const config = Config({ cwd: '/tmp/dingtalk-test' } as never)
     expect(config.clientId).toBe('')
     expect(config.clientSecretRef).toBe('DINGTALK_CLIENT_SECRET')
+    expect(config.reconnectDelayMs).toBe(1_000)
   })
 })

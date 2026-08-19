@@ -1,6 +1,7 @@
 import * as z from '@deepseek-ai/schemastery';
 import z__default from '@deepseek-ai/schemastery';
 import { Context } from '@deepseek-ai/cordis';
+import { DWClientDownStream } from 'dingtalk-stream';
 import { ApprovalOutcome, ApprovalRequest } from '@deepseek-ai/dsh-user-approval';
 import { ImageMediaType } from '@deepseek-ai/dsh-attachment';
 import { ContentBlock } from '@deepseek-ai/dsh-llm';
@@ -31,6 +32,7 @@ interface Config {
     mediaDownloadTimeoutMs: number;
     sendTimeoutMs: number;
     handshakeTimeoutMs: number;
+    reconnectDelayMs: number;
     sendRetries: number;
     maxReplyChars: number;
     maxReplyImages: number;
@@ -105,19 +107,41 @@ interface DingTalkStreamPort {
     disconnect(): Promise<void>;
 }
 /** Injectable production Stream client factory. */
-type DingTalkStreamFactory = (clientId: string, clientSecret: string, config: Config) => DingTalkStreamPort;
+type DingTalkStreamFactory = (clientId: string, clientSecret: string, config: Config, reportReconnectError?: (error: unknown) => void) => DingTalkStreamPort;
+interface DingTalkSdkPort {
+    connected: boolean;
+    connect(): Promise<void>;
+    disconnect(): void;
+    registerCallbackListener(topic: string, callback: (value: DWClientDownStream) => void): unknown;
+    socketCallBackResponse(messageId: string, result: unknown): void;
+}
+/** Injectable official-SDK constructor used to verify reconnect containment. */
+type DingTalkSdkFactory = (options: {
+    clientId: string;
+    clientSecret: string;
+    debug: boolean;
+    keepAlive: boolean;
+    autoReconnect: boolean;
+}) => DingTalkSdkPort;
 /** Official dingtalk-stream client with immediate callback acknowledgement. */
 declare class DingTalkStreamClient implements DingTalkStreamPort {
+    private readonly reportReconnectError;
     private readonly client;
     private handler;
     private stopped;
     private readonly handshakeTimeoutMs;
-    constructor(clientId: string, clientSecret: string, config: Pick<Config, 'debug' | 'handshakeTimeoutMs'>);
+    private readonly reconnectDelayMs;
+    private readonly stopController;
+    private monitorTask;
+    private listenerRegistered;
+    constructor(clientId: string, clientSecret: string, config: Pick<Config, 'debug' | 'handshakeTimeoutMs' | 'reconnectDelayMs'>, reportReconnectError?: (error: unknown) => void, clientFactory?: DingTalkSdkFactory);
     /** Register the robot topic before authenticating and opening the socket. */
     connect(handler: (message: DingTalkMessage) => Promise<void>): Promise<void>;
     /** Stop automatic reconnection and close the Stream socket. */
     disconnect(): Promise<void>;
     private onCallback;
+    private connectOnce;
+    private monitorConnection;
     private waitForConnected;
 }
 

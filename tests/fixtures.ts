@@ -24,6 +24,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     mediaDownloadTimeoutMs: 1_000,
     sendTimeoutMs: 1_000,
     handshakeTimeoutMs: 1_000,
+    reconnectDelayMs: 100,
     sendRetries: 0,
     maxReplyChars: 20_000,
     maxReplyImages: 4,

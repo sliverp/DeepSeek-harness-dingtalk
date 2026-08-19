@@ -28,7 +28,8 @@ export class DingTalkHarnessBridge {
   constructor(
     private readonly ctx: Context,
     private readonly config: Config,
-    private readonly streamFactory: DingTalkStreamFactory = (clientId, secret, resolved) => new DingTalkStreamClient(clientId, secret, resolved),
+    private readonly streamFactory: DingTalkStreamFactory = (clientId, secret, resolved, reportReconnectError) =>
+      new DingTalkStreamClient(clientId, secret, resolved, reportReconnectError),
     private readonly apiFactory: (clientId: string, secret: string, config: Config) => DingTalkApiPort =
       (clientId, secret, resolved) => new DingTalkApiClient(clientId, secret, resolved),
   ) {
@@ -60,7 +61,9 @@ export class DingTalkHarnessBridge {
       return
     }
     const api = this.apiFactory(this.config.clientId, secret, this.config)
-    const stream = this.streamFactory(this.config.clientId, secret, this.config)
+    const stream = this.streamFactory(this.config.clientId, secret, this.config, error => {
+      this.log.warn('DingTalk Stream reconnect failed; retrying in %dms: %s', this.config.reconnectDelayMs, String(error))
+    })
     const conversations = new ConversationManager(this.ctx, this.config)
     this.api = api
     this.stream = stream

@@ -79,7 +79,12 @@ describe('DingTalkHarnessBridge', () => {
     const streamFactory = vi.fn(() => stream)
     const bridge = new DingTalkHarnessBridge(commandContext(), testConfig(), streamFactory, () => api)
     await bridge.start()
-    expect(streamFactory).toHaveBeenCalledWith('ding_test_client', 'managed-secret', expect.any(Object))
+    expect(streamFactory).toHaveBeenCalledWith(
+      'ding_test_client',
+      'managed-secret',
+      expect.any(Object),
+      expect.any(Function),
+    )
     await stream.emit(message('/bot-ping'))
     expect(api.texts[0]).toContain('pong')
     await bridge.stop()

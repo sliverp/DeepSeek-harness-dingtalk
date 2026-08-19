@@ -1036,32 +1036,46 @@ function isRecord3(value) {
 
 // src/stream.ts
 var DingTalkStreamClient = class {
-  client;
-  handler;
-  stopped = false;
-  handshakeTimeoutMs;
-  constructor(clientId, clientSecret, config) {
+  constructor(clientId, clientSecret, config, reportReconnectError = () => void 0, clientFactory = (options) => new DWClient(options)) {
+    this.reportReconnectError = reportReconnectError;
     this.handshakeTimeoutMs = config.handshakeTimeoutMs;
-    this.client = new DWClient({
+    this.reconnectDelayMs = config.reconnectDelayMs;
+    this.client = clientFactory({
       clientId,
       clientSecret,
       debug: config.debug,
       keepAlive: true,
-      autoReconnect: true
+      autoReconnect: false
     });
   }
+  reportReconnectError;
+  client;
+  handler;
+  stopped = false;
+  handshakeTimeoutMs;
+  reconnectDelayMs;
+  stopController = new AbortController();
+  monitorTask;
+  listenerRegistered = false;
   /** Register the robot topic before authenticating and opening the socket. */
   async connect(handler) {
+    if (this.stopped) throw new Error("DingTalk Stream client has stopped");
     this.handler = handler;
-    this.client.registerCallbackListener(TOPIC_ROBOT, (callback) => this.onCallback(callback));
-    await this.client.connect();
-    await this.waitForConnected();
+    if (!this.listenerRegistered) {
+      this.client.registerCallbackListener(TOPIC_ROBOT, (callback) => this.onCallback(callback));
+      this.listenerRegistered = true;
+    }
+    await this.connectOnce();
+    this.monitorTask ??= this.monitorConnection();
   }
   /** Stop automatic reconnection and close the Stream socket. */
   async disconnect() {
     if (this.stopped) return;
     this.stopped = true;
+    this.stopController.abort();
     this.client.disconnect();
+    if (this.monitorTask !== void 0) await Promise.allSettled([this.monitorTask]);
+    if (this.client.connected) this.client.disconnect();
   }
   onCallback(callback) {
     const messageId = callback.headers?.messageId;
@@ -1075,6 +1089,38 @@ var DingTalkStreamClient = class {
     }
     void this.handler(message);
   }
+  async connectOnce() {
+    const attempt = Promise.resolve().then(() => this.client.connect());
+    void attempt.then(
+      () => {
+        if (this.stopped) this.client.disconnect();
+      },
+      () => void 0
+    );
+    await withTimeout(attempt, this.handshakeTimeoutMs, "DingTalk Stream endpoint discovery");
+    await this.waitForConnected();
+    if (this.stopped) {
+      this.client.disconnect();
+      throw new Error("DingTalk Stream client stopped during connection");
+    }
+  }
+  async monitorConnection() {
+    while (await waitForDelay(this.reconnectDelayMs, this.stopController.signal)) {
+      if (this.stopped) return;
+      if (this.client.connected) continue;
+      this.client.disconnect();
+      if (this.stopped) return;
+      try {
+        await this.connectOnce();
+      } catch (error) {
+        if (this.stopped) return;
+        try {
+          this.reportReconnectError(error);
+        } catch {
+        }
+      }
+    }
+  }
   async waitForConnected() {
     const deadline = Date.now() + this.handshakeTimeoutMs;
     while (!this.client.connected && Date.now() < deadline) {
@@ -1086,6 +1132,19 @@ var DingTalkStreamClient = class {
     }
   }
 };
+function waitForDelay(ms, signal) {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve3) => {
+    const finish = (elapsed) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      resolve3(elapsed);
+    };
+    const abort = () => finish(false);
+    const timer = setTimeout(() => finish(true), ms);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
 
 // src/bridge.ts
 var OUTBOUND_TEST_PNG = Buffer.from(
@@ -1093,7 +1152,7 @@ var OUTBOUND_TEST_PNG = Buffer.from(
   "base64"
 );
 var DingTalkHarnessBridge = class {
-  constructor(ctx, config, streamFactory = (clientId, secret, resolved) => new DingTalkStreamClient(clientId, secret, resolved), apiFactory = (clientId, secret, resolved) => new DingTalkApiClient(clientId, secret, resolved)) {
+  constructor(ctx, config, streamFactory = (clientId, secret, resolved, reportReconnectError) => new DingTalkStreamClient(clientId, secret, resolved, reportReconnectError), apiFactory = (clientId, secret, resolved) => new DingTalkApiClient(clientId, secret, resolved)) {
     this.ctx = ctx;
     this.config = config;
     this.streamFactory = streamFactory;
@@ -1136,7 +1195,9 @@ var DingTalkHarnessBridge = class {
       return;
     }
     const api = this.apiFactory(this.config.clientId, secret, this.config);
-    const stream = this.streamFactory(this.config.clientId, secret, this.config);
+    const stream = this.streamFactory(this.config.clientId, secret, this.config, (error) => {
+      this.log.warn("DingTalk Stream reconnect failed; retrying in %dms: %s", this.config.reconnectDelayMs, String(error));
+    });
     const conversations = new ConversationManager(this.ctx, this.config);
     this.api = api;
     this.stream = stream;
@@ -1317,6 +1378,7 @@ var Config = z.object({
   mediaDownloadTimeoutMs: z.number().step(1).min(1).default(3e4),
   sendTimeoutMs: z.number().step(1).min(1).default(3e4),
   handshakeTimeoutMs: z.number().step(1).min(1).default(15e3),
+  reconnectDelayMs: z.number().step(1).min(100).max(3e5).default(1e3),
   sendRetries: z.number().step(1).min(0).max(5).default(2),
   maxReplyChars: z.number().step(1).min(100).max(3e4).default(2e4),
   maxReplyImages: z.number().step(1).min(0).max(9).default(4),
